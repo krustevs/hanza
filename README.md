@@ -1,2 +1,2 @@
-# hanza
+# Hanza
 An experimental ARM64 operating system kernel.
