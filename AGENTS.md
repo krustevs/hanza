@@ -1,0 +1,27 @@
+# Hanza development workflow
+
+GitHub (`krustevs/hanza`) is the source of truth for this project.
+Apply these rules to every task, including follow-up tasks in the same chat.
+
+## Before each task
+
+1. Check the current branch and local changes with `git status -sb`. Fetch
+   updates with `git fetch origin` and inspect incoming changes.
+2. Fast-forward the current branch to its upstream with `git merge --ff-only @{upstream}`
+   when it is behind. On `main`, the upstream is `origin/main`. Preserve local
+   work. If synchronization fails, report the problem before relying on local files.
+3. Read the current decisions in `docs/adr/`. On other branches, also check
+   `origin/main:docs/adr/` for new or updated decisions. Follow all applicable
+   accepted ADRs. Never change an accepted ADR without explicit user approval.
+   If a task conflicts with an accepted decision, flag it before implementing it.
+
+## After each logical stage
+
+1. Run checks appropriate to the changes and review the diff. Fix failures
+   before committing. Stage only files or hunks belonging to this stage.
+2. Commit each verified stage with an informative message. Push it to the
+   corresponding branch on GitHub immediately and verify the remote commit ID.
+   Do not create empty commits for read-only tasks.
+3. If a conflict occurs or a push is rejected, preserve everyone's changes,
+   stop the affected work and tell the user what happened. Never force-push
+   or discard local work to resolve a conflict.
