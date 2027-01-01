@@ -20,6 +20,13 @@ struct kernel_image {
     uintptr_t entry;
 };
 
+// Loader allocations must be usable as pointers under the inherited mappings.
+static inline bool valid_pages(uint64_t base, size_t pages)
+{
+    return base && !(base % EFI_PAGE_SIZE) && pages &&
+           pages <= (UINT64_MAX - base) / EFI_PAGE_SIZE;
+}
+
 EFI_STATUS prepare_display(EFI_SYSTEM_TABLE *system, struct framebuffer *display);
 EFI_STATUS load_kernel(EFI_BOOT_SERVICES *boot, EFI_HANDLE image, struct kernel_image *kernel);
 _Noreturn void enter_kernel(const struct boot_info *info, uintptr_t stack_top,

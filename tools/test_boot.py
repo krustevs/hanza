@@ -1,6 +1,7 @@
 """Exercise the real loader, kernel serial I/O and guest poweroff in QEMU."""
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,34 @@ import time
 
 TARGETS = {"arm64": "ARM64", "x86_64": "x86-64"}
 ENTRY = b"Hanza kernel entered\r\n"
+PROMPT = b"Press Enter to shut down.\r\n"
+REPORT = re.compile(
+    rb"PMM usable_KiB=(\d+) ranges=(\d+) reserved_ranges=(\d+) block_bytes=(\d+) free=(\d+)\r\n"
+    rb"PMM allocated=(0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+) free=(\d+)\r\n"
+    rb"PMM reused=(0x[0-9a-f]+) unaligned=reject double_free=reject\r\n"
+    rb"PMM exhausted=reject reserved=ok restored=(\d+)\r\n"
+    + re.escape(PROMPT)
+)
+
+
+def check_memory(log, loader, mib):
+    output = log.read_bytes()
+    prefix = loader + b"hanza.kernel loaded\r\n" + ENTRY
+    _, found, report = output.partition(prefix)
+    match = REPORT.fullmatch(report)
+    if not found or not match:
+        raise SystemExit(f"Missing or malformed kernel report. See {log}")
+    kib, ranges, reserved, block, total, a, b, c, left, reused, restored = (
+        int(value, 0) for value in match.groups()
+    )
+    if not (
+        0 < ranges <= total and reserved > 0 and block == 4096
+        and mib * 512 < kib <= mib * 1024 and kib * 1024 == total * block
+        and a < b < c < 2**64 and all(addr % block == 0 for addr in (a, b, c))
+        and left == total - 3 and reused == b and restored == total
+    ):
+        raise SystemExit(f"Inconsistent memory accounting. See {log}")
+    return total
 
 
 def boot(command, image, log, expected, *, reject=False):
@@ -54,9 +83,16 @@ def main(arch, command):
     build = Path("build") / arch
     image = build / "hanza.img"
     loader = f"Hanza load.efi ({target})\r\n".encode("ascii")
-    expected = loader + b"hanza.kernel loaded\r\n" + ENTRY + b"Press Enter to shut down.\r\n"
-    boot(command, image, build / "test-serial.log", expected)
-    print(f"PASS: {target} load.efi, hanza.kernel entry, serial input and shutdown")
+    previous = 0
+    for mib in (256, 512):
+        log = build / ("test-serial.log" if mib == 512 else f"test-serial-{mib}.log")
+        guest = [*command, "-m", f"{mib}M"]
+        boot(guest, image, log, PROMPT)
+        total = check_memory(log, loader, mib)
+        if total <= previous:
+            raise SystemExit(f"More guest RAM did not increase the free block count. See {log}")
+        previous = total
+        print(f"PASS: {target} {mib} MiB, boot, {total} blocks, PMM, serial input and shutdown")
 
     # Keep the real ELF and program headers, truncate the declared segment.
     with tempfile.TemporaryDirectory(dir=build) as work:
@@ -67,7 +103,7 @@ def main(arch, command):
         truncated.write_bytes((build / "esp" / kernel).read_bytes()[:120])
         subprocess.run(["mcopy", "-o", "-i", f"{broken}@@1048576", truncated, f"::/{kernel}"],
                        check=True, timeout=30)
-        boot(command, broken, build / "test-reject.log",
+        boot(guest, broken, build / "test-reject.log",
              loader + b"Cannot load hanza.kernel\r\n", reject=True)
     print(f"PASS: {target} load.efi rejected a truncated hanza.kernel")
 

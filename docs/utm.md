@@ -11,7 +11,8 @@
 2. Press **Enter** in the guest to start the kernel. This is the last
    keyboard input handled by UEFI. The loader obtains the final memory
    map and exits Boot Services.
-3. Look for `Hanza kernel entered` with a shrinking green bar. The
+3. After the physical memory self-test, look for `Hanza kernel entered`
+   with a shrinking green bar. The
    [kernel](../kernel/main.c) draws directly into the framebuffer and
    shuts down the guest after eight seconds. It uses PSCI on ARM64
    and the q35 ACPI power register on x86-64. No second key is needed.
@@ -124,18 +125,22 @@ make test-x86_64 FIRMWARE_X86_64="$(brew --prefix qemu)/share/qemu/edk2-x86_64-c
 ```
 
 The terminal targets run without a graphical framebuffer. The kernel
-prints `Hanza kernel entered`, polls the serial port for **Enter** and
-powers off. In this mode no key is required in the loader.
+prints `Hanza kernel entered` and the [physical memory report](../README.md#physical-memory-experiment),
+polls the serial port for **Enter** and powers off. In this mode no key
+is required in the loader.
 
-`make test` runs [two headless QEMU boots](../tools/test_boot.py) per
-architecture. The first allows 30 seconds for the loader and kernel
-messages in order. It sends `x`, checks that the kernel prompt stays
-visible, sends Enter and allows 10 seconds for shutdown. The second
+`make test` runs [synthetic memory tests](../tools/test_memory.c) on
+the host and [three headless QEMU boots](../tools/test_boot.py) per
+architecture. The first two use 256 and 512 MiB of RAM. Each allows 30
+seconds for the boot messages, checks the block counts, addresses, reuse,
+exhaustion and restoration, and verifies that more RAM yields more blocks
+across the two runs. The test sends `x`, checks that the kernel prompt
+stays visible, sends Enter and allows 10 seconds for shutdown. The third
 keeps only the first 120 bytes of `hanza.kernel` on a temporary disk
 copy. The loader must report `Cannot load hanza.kernel` without entering
 the kernel. The test then terminates that temporary QEMU process.
 
-Failures return a nonzero status. See `test-serial.log` and
+Failures return a nonzero status. See `test-serial-256.log`, `test-serial.log` and
 `test-reject.log` under `build/arm64/` or `build/x86_64/`. Interactive
 runs use `serial.log`. These tests do not check the graphical display.
 After display, firmware or VM configuration changes, also check the

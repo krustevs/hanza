@@ -21,13 +21,15 @@ EFI_STATUS prepare_display(EFI_SYSTEM_TABLE *system, struct framebuffer *display
         return EFI_LOAD_ERROR;
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = mode->Info;
     // The kernel uses equal red and blue values for both RGBx and BGRx.
-    if (!mode->FrameBufferBase || info->PixelFormat > 1 ||
+    if (!mode->FrameBufferBase || mode->FrameBufferBase % sizeof(uint32_t) ||
+        mode->FrameBufferSize > UINT64_MAX - mode->FrameBufferBase || info->PixelFormat > 1 ||
         info->HorizontalResolution < 320 || info->VerticalResolution < 200 ||
         info->PixelsPerScanLine < info->HorizontalResolution ||
         (uint64_t)info->PixelsPerScanLine * info->VerticalResolution >
             mode->FrameBufferSize / sizeof(uint32_t))
         return EFI_LOAD_ERROR;
     display->pixels = (volatile uint32_t *)mode->FrameBufferBase;
+    display->bytes = mode->FrameBufferSize;
     display->width = info->HorizontalResolution;
     display->height = info->VerticalResolution;
     display->stride = info->PixelsPerScanLine;

@@ -11,6 +11,8 @@ project for [ARM64 and x86-64](docs/adr/0003-parallel-architectures.md).
 ARM64 is the primary development target. On both architectures the
 [UEFI loader](boot/uefi/main.c) reads a separate `hanza.kernel`, exits
 Boot Services and transfers control to [the kernel](kernel/main.c).
+Its shared [physical memory manager](kernel/pmm.c) now allocates and
+frees 4 KiB blocks of RAM without firmware calls.
 
 ## Quick start on Apple silicon
 
@@ -22,15 +24,19 @@ brew install lld mtools qemu
 make test
 ```
 
-For each architecture QEMU boots the disk image, then checks that the
-loader rejects a truncated kernel on a separate copy. UTM is optional. To follow the
-successful path yourself, run `make run` or `make run-x86_64`. On ARM64
-you should see the following lines.
+This tests synthetic memory maps on the host, then boots each architecture
+with 256 and 512 MiB in QEMU and checks rejection of a truncated kernel.
+UTM is optional. Run `make run` or `make run-x86_64` to try it yourself.
+Here is one ARM64 run with 512 MiB. Addresses and counts can vary.
 
 ```text
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
+PMM usable_KiB=486840 ranges=4 reserved_ranges=57 block_bytes=4096 free=121710
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121707
+PMM reused=0x40001000 unaligned=reject double_free=reject
+PMM exhausted=reject reserved=ok restored=121710
 Press Enter to shut down.
 ```
 
@@ -76,11 +82,45 @@ See [hardware independence](docs/adr/0002-hardware-independence.md).
    in `x0` or `rdi`. ARM64 also synchronizes instruction and data caches.
    Both ports retain the existing mappings. The image layout and handoff
    are private to this experiment. No stable ABI or address model is set.
-5. [`kernel_entry`](kernel/main.c) checks the map metadata and prints
-   `Hanza kernel entered`. In the terminal the kernel polls the
+5. [`kernel_entry`](kernel/main.c) initializes and tests the physical
+   memory manager in both modes. In the terminal the kernel reports the
+   results and polls the
    [virt PL011](kernel/platform/virt.c) or [q35 COM1](kernel/platform/q35.c)
    itself. For graphical guests it writes [pixels](kernel/display.c)
    directly into the framebuffer described by the loader.
+
+## Physical memory experiment
+
+The [loader](boot/uefi/memory_map.c) reads the version 1 prefix at each
+[UEFI descriptor stride](https://uefi.org/specs/UEFI/2.10_A/07_Services_Boot_Services.html#efi-boot-services-getmemorymap).
+It sorts physical ranges and rejects invalid lengths, misalignment,
+overflow and overlaps. Only ordinary `EfiConventionalMemory` can be used.
+It excludes runtime, persistent and special-purpose memory and any range
+touching the framebuffer. Holes, unknown types, MMIO, firmware, Loader and
+Boot Services memory stay unavailable. This keeps the inherited translation
+tables in use, assuming the firmware correctly reports its own allocations.
+
+Before exiting, the loader reserves space for the raw map, the [range
+list](include/physical.h) and a bitmap. It verifies that loader memory
+covers this storage, the kernel, boot data and stack. Growing the allocation
+or retrying a stale key requires a fresh map and a new range list.
+
+After exit, the [PMM](kernel/pmm.c) checks the ranges and clears one bit
+per usable block. Only usable RAM contributes to `usable_KiB`. The first
+allocation sets bit 0. The next two set bits 1 and 2. Freeing the middle
+block clears bit 1 and moves the search back, so the next allocation gets
+that address again. The self-test then allocates every block in order,
+checks each address against the ranges, verifies refusal at exhaustion and
+returns all blocks. Run `make test-memory` for [synthetic cases](tools/test_memory.c).
+
+The experiment runs on one CPU with interrupts masked. The bitmap lives
+in loader-provided writable memory under the inherited mappings. The PMM
+returns physical numbers, including zero if available, with a separate
+success flag. The test never reads or writes the blocks themselves.
+The MMU translates virtual addresses and controls access. Its future page
+size remains open. A 16 KiB ARM64 mapping could use four consecutive 4 KiB
+blocks starting on a 16 KiB boundary. This allocator only hands out single
+blocks today.
 
 ## Graphical VMs
 

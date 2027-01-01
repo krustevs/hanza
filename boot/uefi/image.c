@@ -60,6 +60,10 @@ static EFI_STATUS read_segment(EFI_BOOT_SERVICES *boot, EFI_FILE_PROTOCOL *file,
     status = boot->AllocatePages(AllocateAnyPages, EfiLoaderCode, kernel->pages, &kernel->base);
     if (status)
         return status;
+    if (!valid_pages(kernel->base, kernel->pages)) {
+        boot->FreePages(kernel->base, kernel->pages);
+        return EFI_LOAD_ERROR;
+    }
     status = file->Read(file, &size, (void *)kernel->base);
     if (status || size != headers.segment.filesz) {
         boot->FreePages(kernel->base, kernel->pages);

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "memory_map.h"
 
 typedef uintptr_t EFI_STATUS;
 typedef void *EFI_HANDLE;
@@ -16,9 +17,8 @@ typedef uint16_t CHAR16;
 #define EFI_NOT_READY EFI_ERROR_CODE(6)
 #define EFI_OUT_OF_RESOURCES EFI_ERROR_CODE(9)
 #define EFI_NOT_FOUND EFI_ERROR_CODE(14)
-#define EFI_PAGE_SIZE 4096u
 
-enum { AllocateAnyPages = 0, EfiLoaderCode = 1, EfiLoaderData = 2 };
+enum { AllocateAnyPages = 0 };
 
 // The Windows targets use the UEFI calling convention for both the entry
 // point and firmware services, including Microsoft x64 on x86-64.

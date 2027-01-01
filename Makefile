@@ -30,9 +30,9 @@ FIRMWARE_X86_64 ?= $(or $(EDK2_X86_64),$(error Set FIRMWARE_X86_64 to the path o
 BOOT_x86_64 = "$(QEMU_X86_64)" -machine q35 -accel tcg -cpu max -vga none \
 	-drive if=pflash,unit=0,readonly=on,format=raw,file="$(FIRMWARE_X86_64)"
 
-QEMU_BOOT = $(BOOT_$*) -m 512M -smp 1 -display none -net none
+QEMU_BOOT = $(BOOT_$*) -smp 1 -display none -net none
 
-.PHONY: all $(ARCHES) image run test utm clean \
+.PHONY: all $(ARCHES) image run test test-memory utm clean \
 	$(foreach action,image run test utm,$(addprefix $(action)-,$(ARCHES)))
 
 all: $(ARCHES)
@@ -55,7 +55,8 @@ $(APP_arm64) $(APP_x86_64):
 	mkdir -p $(@D)
 	cp $< $@
 
-LOADER_DEPS := boot/uefi/efi.h boot/uefi/loader.h include/boot.h Makefile
+LOADER_DEPS := boot/uefi/efi.h boot/uefi/loader.h boot/uefi/memory_map.h \
+	include/boot.h include/physical.h Makefile
 build/%/boot/main.obj: boot/uefi/main.c $(LOADER_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
@@ -68,22 +69,30 @@ build/%/boot/display.obj: boot/uefi/display.c $(LOADER_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
 
+build/%/boot/memory_map.obj: boot/uefi/memory_map.c $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
+
 build/%/boot/enter.obj: boot/uefi/arch/%.S Makefile
 	mkdir -p $(@D)
 	$(CLANG) $(EFI_$*) -c $< -o $@
 
 $(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
-		$(addprefix build/%/boot/,main.obj image.obj display.obj enter.obj)
+		$(addprefix build/%/boot/,main.obj image.obj display.obj memory_map.obj enter.obj)
 	mkdir -p $(@D)
 	$(LLD_LINK) /machine:$(MACHINE_$*) /subsystem:efi_application /entry:efi_main \
 		/nodefaultlib /timestamp:0 /out:$@ $^
 
-KERNEL_DEPS := include/boot.h kernel/platform.h Makefile
+KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h Makefile
 build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
 build/%/kernel/display.o: kernel/display.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/kernel/pmm.o: kernel/pmm.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
@@ -94,7 +103,7 @@ build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/pla
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
 
 $(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: \
-		$(addprefix build/%/kernel/,main.o display.o platform.o) kernel/kernel.ld
+		$(addprefix build/%/kernel/,main.o display.o pmm.o platform.o) kernel/kernel.ld
 	mkdir -p $(@D)
 	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -o $@ $(filter %.o,$^)
 
@@ -108,12 +117,20 @@ $(IMAGES): build/%/hanza.img: build/%/esp/EFI/HANZA/hanza.kernel tools/image.sh
 
 run: run-arm64
 run-arm64 run-x86_64: run-%: build/%/hanza.img
-	$(QEMU_BOOT) -drive if=virtio,readonly=on,format=raw,file=$< \
+	$(QEMU_BOOT) -m 512M -drive if=virtio,readonly=on,format=raw,file=$< \
 		-chardev stdio,id=console,mux=on,logfile=build/$*/serial.log \
 		-serial chardev:console -monitor chardev:console
 
+test-memory: build/test-memory
+	./$<
+
+build/test-memory: tools/test_memory.c boot/uefi/memory_map.c kernel/pmm.c \
+		boot/uefi/memory_map.h include/boot.h include/physical.h kernel/pmm.h Makefile
+	mkdir -p $(@D)
+	$(CLANG) -std=c11 -O2 -Wall -Wextra -Iinclude -Iboot/uefi -Ikernel $(filter %.c,$^) -o $@
+
 test: test-arm64 test-x86_64
-test-arm64 test-x86_64: test-%: build/%/hanza.img
+test-arm64 test-x86_64: test-%: build/%/hanza.img test-memory
 	$(PYTHON) tools/test_boot.py $* $(QEMU_BOOT)
 
 utm: $(IMAGES)
