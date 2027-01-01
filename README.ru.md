@@ -1,4 +1,8 @@
-# Hanza
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hanza-header-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hanza-header-light.png">
+  <img alt="Ядро Hanza" src="docs/assets/hanza-header-light.png">
+</picture>
 
 [🇺🇸 English](README.md) / **🇷🇺 Русский**
 
