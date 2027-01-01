@@ -1,12 +1,20 @@
 #include "efi.h"
 
+#if defined(_M_ARM64)
+#define HANZA_ARCH u"ARM64"
+#elif defined(_M_X64)
+#define HANZA_ARCH u"x86-64"
+#else
+#error Unsupported UEFI target
+#endif
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table)
 {
     (void)image;
     EFI_BOOT_SERVICES *boot = system_table->BootServices;
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL *input = system_table->ConIn;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console = system_table->ConOut;
-    CHAR16 greeting[] = u"\r\nHanza\r\nHello from ARM64 UEFI!\r\n"
+    CHAR16 greeting[] = u"\r\nHanza\r\nHello from " HANZA_ARCH u" UEFI!\r\n"
                         u"\r\nPress Enter to shut down.\r\n";
 
     // The boot manager arms a watchdog before starting an EFI application.

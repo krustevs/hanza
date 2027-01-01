@@ -17,16 +17,31 @@ Apply these rules to every task, including follow-up tasks in the same chat.
    accepted ADRs. Never change an accepted ADR without explicit user approval.
    If a task conflicts with an accepted decision, flag it before implementing it.
 
+## Working on both architectures
+
+- Follow [ADR-0003](docs/adr/0003-parallel-architectures.md). Establish new
+  mechanisms on ARM64 first, then implement the corresponding x86-64 parts
+  within the same milestone. Keep shared logic in one place. Separate UEFI,
+  CPU and platform details from the common kernel.
+- Use `make test-arm64` or `make test-x86_64` during iteration. Keep the
+  outputs under `build/arm64/` and `build/x86_64/` separate. Use HVF for
+  ARM64 when available on Apple silicon and TCG for x86-64.
+- Report blocked or unverified targets explicitly. Emulator results cover
+  functional behavior only.
+
 ## After each logical stage
 
 1. Run checks appropriate to the changes and review the diff. Fix failures
    before committing. Stage only files or hunks belonging to this stage.
 2. After every development stage, run `make test && make utm` yourself from
    the repository root. Fix test failures and rerun the sequence before
-   updating the VM. Verify the update succeeded and leave Hanza stopped so
-   the user can press Play in UTM to boot the tested build. If the VM is in
-   use or the update is blocked, preserve its state, report the blocker and
-   retry when safe. Never force-stop the VM or bypass the updater's checks.
+   updating the VMs. Verify both QEMU tests and both disk updates. Leave
+   **Hanza** (ARM64) and **Hanza x86-64** stopped and ready for Play in UTM.
+   After display, firmware or VM configuration changes, also check the
+   affected UTM displays and shut down the guests with Enter.
+   If either VM is in use or the update is blocked, preserve its state,
+   report the blocker and retry when safe. Never force-stop a VM or bypass
+   the updater's checks. See the [UTM guide](docs/utm.md).
 3. Commit each verified stage with an informative message. Push it to the
    corresponding branch on GitHub immediately and verify the remote commit ID.
    Do not create empty commits for read-only tasks.

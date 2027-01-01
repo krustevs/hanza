@@ -11,7 +11,13 @@ typedef uint16_t CHAR16;
 
 #define EFI_NOT_READY ((EFI_STATUS)0x8000000000000006ULL)
 
-// Partial UEFI tables. Unused function slots preserve the ARM64 ABI.
+// The Windows targets use the UEFI calling convention for both the entry
+// point and firmware services, including Microsoft x64 on x86-64.
+#ifndef _WIN64
+#error Build with the 64-bit Windows target for the UEFI ABI
+#endif
+
+// Partial UEFI tables. Unused slots preserve the 64-bit layout.
 typedef struct {
     uint16_t ScanCode;
     CHAR16 UnicodeChar;
@@ -76,19 +82,19 @@ typedef struct {
     EFI_BOOT_SERVICES *BootServices;
 } EFI_SYSTEM_TABLE;
 
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConIn) == 48, "ARM64 ConIn offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "ARM64 ConOut offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88, "ARM64 RuntimeServices offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "ARM64 BootServices offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConIn) == 48, "UEFI ConIn offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "UEFI ConOut offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88, "UEFI RuntimeServices offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "UEFI BootServices offset");
 _Static_assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, WaitForKey) == 16,
-               "ARM64 WaitForKey offset");
+               "UEFI WaitForKey offset");
 _Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, OutputString) == 8,
-               "ARM64 OutputString offset");
+               "UEFI OutputString offset");
 _Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, ClearScreen) == 48,
-               "ARM64 ClearScreen offset");
-_Static_assert(offsetof(EFI_BOOT_SERVICES, WaitForEvent) == 96, "ARM64 WaitForEvent offset");
+               "UEFI ClearScreen offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, WaitForEvent) == 96, "UEFI WaitForEvent offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, SetWatchdogTimer) == 256,
-               "ARM64 SetWatchdogTimer offset");
-_Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 104, "ARM64 ResetSystem offset");
+               "UEFI SetWatchdogTimer offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 104, "UEFI ResetSystem offset");
 
 #endif
