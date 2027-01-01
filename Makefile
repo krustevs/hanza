@@ -99,9 +99,24 @@ build/%/kernel/exception.o: kernel/exception.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
-build/%/kernel/display.o: kernel/display.c $(KERNEL_DEPS)
+# Refresh on addition, replacement or removal of the ignored local input.
+# macOS Make 3.81 compares timestamps in whole seconds. Cross that boundary
+# only on a change to an existing grid, so rapid removal cannot leave stale art.
+.PHONY: check-sprite
+build/sprite.h: check-sprite tools/sprite.awk
+	@mkdir -p $(@D)
+	@set -e; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	if test -f local-display/sprite.txt; then \
+		awk -f tools/sprite.awk local-display/sprite.txt > "$$tmp"; \
+	fi; \
+	if ! cmp -s "$$tmp" "$@"; then \
+		if test -e "$@"; then sleep 1; touch "$$tmp"; fi; \
+		mv "$$tmp" "$@"; \
+	fi
+
+build/%/kernel/display.o: kernel/display.c $(KERNEL_DEPS) build/sprite.h
 	mkdir -p $(@D)
-	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ibuild -fpie -c $< -o $@
 
 build/%/kernel/pmm.o: kernel/pmm.c $(KERNEL_DEPS)
 	mkdir -p $(@D)

@@ -1,5 +1,6 @@
 #include "display.h"
 #include "platform.h"
+#include "sprite.h"
 
 // Ready and accident screens, five bits per row.
 static const uint8_t glyphs['z' + 1][7] = {
@@ -82,20 +83,69 @@ static void text(const struct framebuffer *fb, size_t left, size_t top,
     }
 }
 
+static uint32_t pixel(const struct framebuffer *fb, uint32_t rgb)
+{
+    return fb->bgr ? rgb : (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16);
+}
+
+#ifdef SPRITE_WIDTH
+#define ROW_BYTES ((SPRITE_WIDTH + 1) / 2)
+_Static_assert(sizeof(sprite) == ROW_BYTES * SPRITE_HEIGHT, "Incomplete sprite");
+
+static size_t fit_sprite(size_t width, size_t height)
+{
+    size_t x = width / SPRITE_WIDTH, y = height / SPRITE_HEIGHT;
+    return x < y ? x : y;
+}
+
+static void draw_sprite(const struct framebuffer *fb, size_t left, size_t top,
+                        size_t scale, bool accident)
+{
+    static const uint32_t colors[][5] = {
+        {0, 0x244a3c, 0x35ac92, 0x22b14c, 0xffffff},
+        {0, 0x80392f, 0xff633f, 0xffab58, 0xfff2de},
+    };
+    if (!scale || left > fb->width || top > fb->height ||
+        scale > fit_sprite(fb->width - left, fb->height - top))
+        return;
+    for (size_t y = 0; y < SPRITE_HEIGHT; y++) {
+        for (size_t x = 0; x < SPRITE_WIDTH; x++) {
+            uint8_t pair = sprite[y * ROW_BYTES + x / 2];
+            unsigned index = x % 2 ? pair & 15 : pair >> 4;
+            if (index && index < 5)
+                fill(fb, left + x * scale, top + y * scale,
+                     scale, scale, pixel(fb, colors[accident][index]));
+        }
+    }
+}
+#endif
+
 void show_message(const struct framebuffer *fb, const char *message, size_t length)
 {
     size_t scale = fb->width / (8 * length);
-    if (scale > fb->height / 16)
-        scale = fb->height / 16;
+    if (scale > fb->height / 20)
+        scale = fb->height / 20;
     size_t width = (6 * length - 1) * scale;
     size_t left = (fb->width - width) / 2;
-    size_t top = fb->height / 2 - 5 * scale;
+    size_t above = 0;
+#ifdef SPRITE_WIDTH
+    size_t art = fit_sprite(fb->width / 2, 2 * (size_t)fb->height / 5);
+    above = SPRITE_HEIGHT * art + 6 * scale;
+#endif
+    size_t top = (fb->height - above - 12 * scale) / 2;
+    fill(fb, 0, 0, fb->width, fb->height, pixel(fb, 0x071b18));
+#ifdef SPRITE_WIDTH
+    draw_sprite(fb, (fb->width - SPRITE_WIDTH * art) / 2, top, art, false);
+#endif
+    top += above;
+    text(fb, left, top, scale, pixel(fb, 0xd5fff0), message);
 
-    fill(fb, 0, 0, fb->width, fb->height, 0x101410);
-    text(fb, left, top, scale, 0xf0fff0, message);
+    // One module of space between each of the eight seconds.
+    size_t step = (width + scale) / 8;
     for (size_t seconds = 8; seconds; seconds--) {
-        fill(fb, left, top + 10 * scale, width, scale, 0x293329);
-        fill(fb, left, top + 10 * scale, width * seconds / 8, scale, 0x82e082);
+        for (size_t i = 0; i < 8; i++)
+            fill(fb, left + i * step, top + 11 * scale, step - scale, scale,
+                 pixel(fb, i < seconds ? 0x34a68d : 0x214638));
         wait_second();
     }
 }
@@ -113,17 +163,22 @@ void format_hex(char out[19], uint64_t value)
     out[n] = 0;
 }
 
-static uint32_t pixel(const struct framebuffer *fb, uint32_t rgb)
-{
-    return fb->bgr ? rgb : (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16);
-}
-
 void show_accident(const struct framebuffer *fb, const struct exception *e)
 {
+#ifdef SPRITE_WIDTH
+    size_t s = fb->width / 248;
+#else
     size_t s = fb->width / 210;
+#endif
     if (s > fb->height / 116)
         s = fb->height / 116;
-    size_t left = (fb->width - 166 * s) / 2;
+    size_t width = 166 * s;
+#ifdef SPRITE_WIDTH
+    size_t art = fit_sprite(52 * s, 64 * s);
+    size_t side = (16 * s) + SPRITE_WIDTH * art;
+    width += side;
+#endif
+    size_t left = (fb->width - width) / 2;
     size_t top = (fb->height - 93 * s) / 2;
     uint32_t hot = pixel(fb, 0xff633f), white = pixel(fb, 0xf6f5f2);
     uint32_t grey = pixel(fb, 0xb4becb);
@@ -145,4 +200,8 @@ void show_accident(const struct framebuffer *fb, const struct exception *e)
         text(fb, left + 54 * s, top + 66 * s, s, white, hex);
     }
     text(fb, left, top + 86 * s, s, hot, "System halted.");
+#ifdef SPRITE_WIDTH
+    // Diagnostics take priority. Draw the optional artwork last.
+    draw_sprite(fb, left + 182 * s, (fb->height - SPRITE_HEIGHT * art) / 2, art, true);
+#endif
 }

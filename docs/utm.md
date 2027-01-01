@@ -12,7 +12,7 @@
    keyboard input handled by UEFI. The loader obtains the final memory
    map and exits Boot Services.
 3. After the PMM, HVMM and breakpoint self-tests, look for `Hanza HVMM ready`
-   with a shrinking green bar. The
+   with an emerald bar divided into eight one-second segments. The
    [kernel](../kernel/main.c) draws directly into the framebuffer and
    shuts down the guest after eight seconds. It uses PSCI on ARM64
    and the q35 ACPI power register on x86-64. No second key is needed.
@@ -32,6 +32,26 @@ No reimport is needed. Resume paused or suspended VMs and shut them
 down normally before updating. During development you can refresh one
 VM with `make test-arm64 && make utm-arm64` or
 `make test-x86_64 && make utm-x86_64`. The full check covers both.
+
+## Optional local artwork
+
+A clean checkout centers the text on both screens. To add your own pixel
+art, create `local-display/sprite.txt` at the repository root. Write one
+row per line, with 1–64 rows of equal width and 1–64 digits per row.
+Use `0` for transparency, `1` for shadows, `2` for the main color,
+`3` for accents and `4` for highlights. Use plain ASCII with LF line
+endings and no spaces. The file is optional.
+
+Run `make test && make utm` with both guests stopped. The [build step](../tools/sprite.awk)
+packs two indices per byte into `build/sprite.h`. The [renderer](../kernel/display.c)
+draws whole pixels above the ready message in emerald and white. The
+accident screen uses warm colors to the right of the diagnostic text.
+The same grid is used on both CPU architectures. No image library is required.
+
+Git ignores `local-display/` and `build/`. A local boot disk, kernel or
+screen capture can contain the artwork. Keep them private. `make clean`
+leaves the input intact. Move the file out of the way and rebuild to
+restore the text-only layout.
 
 ## One-time setup on another Mac
 

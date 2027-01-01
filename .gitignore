@@ -61,3 +61,6 @@ dkms.conf
 *.utm/
 *.qcow2
 *.img
+
+# Optional workstation-only display input
+/local-display/
