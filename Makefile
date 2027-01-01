@@ -10,7 +10,7 @@ IMAGE := build/hanza.img
 QEMU_BOOT = $(QEMU) -machine virt -cpu cortex-a72 -m 512M -display none \
 	-net none -bios "$(FIRMWARE)" -drive if=virtio,readonly=on,format=raw,file=$(IMAGE)
 
-.PHONY: all image run test clean
+.PHONY: all image utm run test clean
 all: $(APP)
 
 build/boot/main.obj: boot/uefi/main.c boot/uefi/efi.h
@@ -27,6 +27,9 @@ image: $(IMAGE)
 
 $(IMAGE): $(APP) tools/image.sh
 	sh tools/image.sh $< $@
+
+utm: $(IMAGE)
+	$(PYTHON) tools/update_utm.py $(IMAGE)
 
 run: $(IMAGE)
 	$(QEMU_BOOT) \

@@ -56,3 +56,8 @@ dkms.conf
 
 # Hanza build output
 /build/
+
+# Local virtual machines and boot media
+*.utm/
+*.qcow2
+*.img
