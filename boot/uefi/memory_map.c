@@ -1,4 +1,7 @@
 #include "memory_map.h"
+#ifdef HANZA_APPLE_SMOKE
+#include "apple.h"
+#endif
 
 // Version 1 prefix. GetMemoryMap may return a larger stride.
 struct descriptor {
@@ -10,6 +13,9 @@ _Static_assert(sizeof(struct descriptor) == 40, "UEFI descriptor prefix");
 #define EFI_MEMORY_NV      0x8000ULL
 #define EFI_MEMORY_SP      0x40000ULL
 #define EFI_MEMORY_RUNTIME (1ULL << 63)
+#define EFI_MEMORY_RP      0x2000ULL
+#define EFI_MEMORY_XP      0x4000ULL
+#define EFI_MEMORY_RO      0x20000ULL
 
 bool translate_map(const struct efi_memory_map *map, struct memory_range *ranges,
                    size_t capacity, const struct framebuffer *display, size_t *blocks)
@@ -76,3 +82,34 @@ bool boot_owns(const struct memory_range *ranges, size_t count, uint64_t start, 
     }
     return false;
 }
+
+#ifdef HANZA_APPLE_SMOKE
+// Only after translate_map has checked descriptor bounds, sizes and disjointness
+// and boot_owns has proved complete loader coverage. No PMM use on this path.
+bool smoke_map(const struct efi_memory_map *map, const struct boot_info *info)
+{
+    uintptr_t fb = (uintptr_t)info->display.pixels;
+    size_t covered = 0;
+    for (size_t i = 0; i < map->size; i += map->stride) {
+        struct descriptor d;
+        __builtin_memcpy(&d, (const uint8_t *)map->data + i, sizeof(d));
+        uint64_t end = d.physical + d.pages * EFI_PAGE_SIZE;
+        uint64_t unsafe = EFI_MEMORY_RUNTIME | EFI_MEMORY_NV | EFI_MEMORY_SP | EFI_MEMORY_RP;
+        if (d.physical < info->image_base + info->image_bytes && info->image_base < end &&
+            (d.type != EfiLoaderCode || (d.attributes & (unsafe | EFI_MEMORY_XP))))
+            return false;
+        if (d.physical < (uintptr_t)info + EFI_PAGE_SIZE + info->stack_bytes &&
+            (uintptr_t)info < end &&
+            (d.type != EfiLoaderData || (d.attributes & (unsafe | EFI_MEMORY_RO))))
+            return false;
+        uint64_t first = d.physical > fb ? d.physical : fb;
+        uint64_t last = end < fb + info->display.bytes ? end : fb + info->display.bytes;
+        if (first < last) {
+            if (d.type != EfiReservedMemoryType || (d.attributes & (unsafe | EFI_MEMORY_RO)))
+                return false;
+            covered += last - first;
+        }
+    }
+    return covered && covered == info->display.bytes;
+}
+#endif

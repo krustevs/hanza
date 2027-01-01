@@ -31,3 +31,37 @@ enter_kernel:
     mov x29, xzr
     mov x30, xzr
     br x2
+
+#ifdef HANZA_APPLE_SMOKE
+// The smoke kernel retains these loader pages. No firmware vectors after EBS.
+.globl smoke_vectors
+smoke_vectors:
+    msr daifset, #0xf
+    adr x9, smoke_traps
+    mrs x10, CurrentEL
+    cmp x10, #4
+    b.ne 1f
+    msr vbar_el1, x9
+    b 2f
+1:
+    cmp x10, #8
+    b.ne smoke_stop
+    msr vbar_el2, x9
+2:
+    isb
+    ret
+
+.globl smoke_stop
+smoke_stop:
+    msr daifset, #0xf
+1:
+    wfi
+    b 1b
+
+.p2align 11
+smoke_traps:
+.rept 16
+    b smoke_stop
+    .space 124
+.endr
+#endif

@@ -5,7 +5,7 @@
 #include "boot.h"
 
 #define EFI_PAGE_SIZE 4096u
-enum { EfiLoaderCode = 1, EfiLoaderData = 2, EfiConventionalMemory = 7 };
+enum { EfiReservedMemoryType = 0, EfiLoaderCode = 1, EfiLoaderData = 2, EfiConventionalMemory = 7 };
 
 struct efi_memory_map {
     const void *data;

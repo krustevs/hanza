@@ -65,6 +65,15 @@ static EFI_STATUS read_segment(EFI_BOOT_SERVICES *boot, EFI_FILE_PROTOCOL *file,
         return EFI_LOAD_ERROR;
     }
     status = file->Read(file, &size, (void *)kernel->base);
+#ifdef HANZA_APPLE_SMOKE
+    // Catch accidental substitution of a virt kernel. This is not authentication.
+    uint32_t crc;
+    const struct kernel_headers *loaded = (const void *)kernel->base;
+    if (!status && size == headers.segment.filesz &&
+        (!boot->CalculateCrc32 || boot->CalculateCrc32((void *)kernel->base, size, &crc) ||
+         crc != SMOKE_CRC || loaded->elf.entry != headers.elf.entry))
+        status = EFI_LOAD_ERROR;
+#endif
     if (status || size != headers.segment.filesz) {
         boot->FreePages(kernel->base, kernel->pages);
         return EFI_LOAD_ERROR;

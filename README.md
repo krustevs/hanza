@@ -19,7 +19,16 @@ expected probes. Unexpected faults halt the kernel with **HANZA ACCIDENT**.
 A [hardware timer](docs/interrupts.md) then interrupts a running loop
 eight times. The kernel checks each return and stops the timer.
 
-## Quick start on Apple silicon
+## Apple silicon boot experiment
+
+Run `make apple-silicon` for a separate ARM64 EFI directory or
+`make test-apple-silicon` for host checks and QEMU. The [M3 handoff
+experiment](docs/apple-silicon.md) stops after displaying a kernel message.
+Physical boot is unverified. [ADR-0004](docs/adr/0004-apple-silicon-boot.md)
+requires a future native Hanza loader taking control directly from iBoot.
+The remaining sections describe the two QEMU reference builds.
+
+## Quick start in QEMU on Apple silicon
 
 With Xcode Command Line Tools, Homebrew and Python 3 available, run
 these commands from the repository root.

@@ -147,10 +147,8 @@ const struct framebuffer *hvmm_display(uintptr_t root)
     const struct boot_info *info = (const void *)data;
     const struct framebuffer *fb = &info->display;
     uintptr_t base = (uintptr_t)fb->pixels;
-    if ((uintptr_t)info->table_pool != root || !base || base % sizeof(uint32_t) ||
-        base >= VA_LIMIT || fb->bytes > VA_LIMIT - base || fb->bgr > 1 ||
-        fb->width < 320 || fb->height < 200 || fb->stride < fb->width ||
-        (uint64_t)fb->stride * fb->height > fb->bytes / sizeof(uint32_t))
+    if ((uintptr_t)info->table_pool != root || !valid_framebuffer(fb) ||
+        base >= VA_LIMIT || fb->bytes > VA_LIMIT - base)
         return NULL;
     enum access video = framebuffer_is_mmio() ? DEVICE_RW : DATA_RW;
     for (uintptr_t a = base - base % PAGE_BYTES; a < base + fb->bytes; a += PAGE_BYTES)

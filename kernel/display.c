@@ -1,9 +1,16 @@
 #include "display.h"
+#ifndef HANZA_APPLE_SMOKE
 #include "platform.h"
 #include "sprite.h"
+#endif
 
 // Ready and accident screens, five bits per row.
 static const uint8_t glyphs['z' + 1][7] = {
+    ['/'] = { 1,  1,  2,  4,  8, 16, 16},
+    ['i'] = { 4,  0, 12,  4,  4,  4, 14},
+    ['k'] = {16, 16, 18, 20, 24, 20, 18},
+    ['o'] = { 0,  0, 14, 17, 17, 17, 14},
+    ['p'] = { 0,  0, 30, 17, 30, 16, 16},
     ['-'] = { 0,  0,  0, 31,  0,  0,  0},
     ['.'] = { 0,  0,  0,  0,  0,  6,  6},
     ['0'] = {14, 17, 19, 21, 25, 17, 14},
@@ -83,6 +90,19 @@ static void text(const struct framebuffer *fb, size_t left, size_t top,
     }
 }
 
+#ifdef HANZA_APPLE_SMOKE
+void show_message(const struct framebuffer *fb, const char *message, size_t length)
+{
+    size_t scale = fb->width / (8 * length);
+    if (scale > fb->height / 20)
+        scale = fb->height / 20;
+    size_t width = (6 * length - 1) * scale;
+    // White on RGBx/BGRx, cyan on X2R10G10B10. Never set reserved bits.
+    fill(fb, 0, 0, fb->width, fb->height, 0);
+    text(fb, (fb->width - width) / 2, (fb->height - 7 * scale) / 2,
+         scale, 0x00ffffff, message);
+}
+#else
 static uint32_t pixel(const struct framebuffer *fb, uint32_t rgb)
 {
     return fb->bgr ? rgb : (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16);
@@ -205,3 +225,4 @@ void show_accident(const struct framebuffer *fb, const struct exception *e)
     draw_sprite(fb, left + 182 * s, (fb->height - SPRITE_HEIGHT * art) / 2, art, true);
 #endif
 }
+#endif

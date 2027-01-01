@@ -4,9 +4,13 @@ LD_LLD ?= ld.lld
 PYTHON ?= python3
 
 ARCHES := arm64 x86_64
+APPLE := build/apple-silicon
+APP_apple-silicon := $(APPLE)/esp/EFI/BOOT/BOOTAA64.EFI
+APPLE_KERNEL := $(APPLE)/esp/EFI/HANZA/hanza.kernel
 APP_arm64 := build/arm64/esp/EFI/BOOT/BOOTAA64.EFI
 APP_x86_64 := build/x86_64/esp/EFI/BOOT/BOOTX64.EFI
 LOADERS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/load.efi)
+LOADERS += $(APPLE)/esp/EFI/HANZA/load.efi
 ACCIDENTS := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.kernel)
 ACCIDENT_IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.img)
 KERNELS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/hanza.kernel)
@@ -49,11 +53,14 @@ KERNEL_arm64 := --target=aarch64-none-elf -mgeneral-regs-only
 EFI_x86_64 := --target=x86_64-windows-msvc -mno-red-zone
 MACHINE_x86_64 := x64
 KERNEL_x86_64 := --target=x86_64-none-elf -mgeneral-regs-only -mno-red-zone
+EFI_apple-silicon := $(EFI_arm64) -mgeneral-regs-only -DHANZA_APPLE_SMOKE
+MACHINE_apple-silicon := arm64
 
 # The fallback filenames are copies of the corresponding loader, not extra stages.
 $(APP_arm64): build/arm64/esp/EFI/HANZA/load.efi
 $(APP_x86_64): build/x86_64/esp/EFI/HANZA/load.efi
-$(APP_arm64) $(APP_x86_64):
+$(APP_apple-silicon): $(APPLE)/esp/EFI/HANZA/load.efi
+$(APP_arm64) $(APP_x86_64) $(APP_apple-silicon):
 	mkdir -p $(@D)
 	cp $< $@
 
@@ -152,6 +159,49 @@ $(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: build/%/kernel/main.o \
 $(KERNELS) $(ACCIDENTS):
 	mkdir -p $(@D)
 	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -Map=$@.map -o $@ $(filter %.o,$^)
+
+# Standalone EFI payload. Never part of the reference disks or UTM updates.
+.PHONY: apple-silicon test-apple-silicon
+apple-silicon: $(APP_apple-silicon) $(APPLE_KERNEL)
+
+$(APPLE)/kernel/apple.o: kernel/platform/apple.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_arm64) $(CFLAGS) -Ikernel -fpie -c $< -o $@
+
+$(APPLE)/kernel/display.o: kernel/display.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_arm64) $(CFLAGS) -DHANZA_APPLE_SMOKE -fpie -c $< -o $@
+
+$(APPLE_KERNEL): $(APPLE)/kernel/apple.o $(APPLE)/kernel/display.o kernel/kernel.ld
+	mkdir -p $(@D)
+	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld \
+		-Map=$(APPLE)/kernel.map -o $@ $(filter %.o,$^)
+
+$(APPLE)/boot/enter.obj: boot/uefi/arch/arm64.S Makefile
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_apple-silicon) -c $< -o $@
+
+$(APPLE)/boot/main.obj $(APPLE)/boot/display.obj $(APPLE)/boot/memory_map.obj: boot/uefi/apple.h
+$(APPLE)/esp/EFI/HANZA/load.efi: $(APPLE)/boot/apple.obj
+$(APPLE)/boot/apple.obj: boot/uefi/apple.c boot/uefi/apple.h $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_apple-silicon) $(CFLAGS) -c $< -o $@
+
+# Pair the loader with this exact PT_LOAD, including the ELF entry offset.
+$(APPLE)/boot/image.obj: $(APPLE_KERNEL)
+$(APPLE)/boot/image.obj: EFI_apple-silicon += -DSMOKE_CRC=$$($(PYTHON) -c \
+	'import sys,zlib; k=open(sys.argv[1],"rb").read(); size=int.from_bytes(k[96:104],"little"); print(hex(zlib.crc32(k[:size])))' $(APPLE_KERNEL))
+
+$(APPLE)/hanza.img: $(APP_apple-silicon) $(APPLE_KERNEL) tools/image.sh
+	sh tools/image.sh $< $@
+
+$(APPLE)/test-guards: tools/test_apple.c boot/uefi/apple.h boot/uefi/memory_map.c $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) -std=c11 -O2 -Wall -Wextra -DHANZA_APPLE_SMOKE -Iinclude -Iboot/uefi $(filter %.c,$^) -o $@
+
+test-apple-silicon: apple-silicon $(APPLE)/hanza.img $(APPLE)/test-guards
+	$(APPLE)/test-guards
+	$(PYTHON) -B tools/test_apple.py $(BOOT_arm64) -smp 1 -display none -net none
 
 image: $(IMAGES)
 image-arm64 image-x86_64: image-%: build/%/hanza.img

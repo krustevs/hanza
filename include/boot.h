@@ -2,6 +2,7 @@
 #define HANZA_BOOT_H
 
 #include "physical.h"
+#include <stdbool.h>
 
 // Private to a matching loader/kernel build. No firmware callbacks.
 #define STACK_PAGES 4
@@ -12,6 +13,14 @@ struct framebuffer {
     size_t bytes;
     uint32_t width, height, stride, bgr;
 };
+
+static inline bool valid_framebuffer(const struct framebuffer *fb)
+{
+    uintptr_t base = (uintptr_t)fb->pixels;
+    return base && !(base % sizeof(uint32_t)) && fb->bytes <= UINTPTR_MAX - base &&
+           fb->width >= 320 && fb->height >= 200 && fb->stride >= fb->width &&
+           (uint64_t)fb->stride * fb->height <= fb->bytes / sizeof(uint32_t) && fb->bgr <= 1;
+}
 
 struct boot_info {
     // Loader allocations accessible at the same addresses during handoff.

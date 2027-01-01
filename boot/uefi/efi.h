@@ -13,6 +13,7 @@ typedef uint16_t CHAR16;
 #define EFI_ERROR_CODE(n) ((EFI_STATUS)(1ULL << 63) | (n))
 #define EFI_LOAD_ERROR EFI_ERROR_CODE(1)
 #define EFI_INVALID_PARAMETER EFI_ERROR_CODE(2)
+#define EFI_UNSUPPORTED EFI_ERROR_CODE(3)
 #define EFI_BUFFER_TOO_SMALL EFI_ERROR_CODE(5)
 #define EFI_NOT_READY EFI_ERROR_CODE(6)
 #define EFI_OUT_OF_RESOURCES EFI_ERROR_CODE(9)
@@ -128,6 +129,8 @@ typedef struct {
                                    size_t data_size, CHAR16 *data);
     void *ConnectControllerThroughLocateHandleBuffer[7];
     EFI_STATUS (*LocateProtocol)(EFI_GUID *guid, void *registration, void **interface);
+    void *InstallMultipleProtocolInterfaces, *UninstallMultipleProtocolInterfaces;
+    EFI_STATUS (*CalculateCrc32)(void *data, size_t size, uint32_t *crc);
 } EFI_BOOT_SERVICES;
 
 typedef struct {
@@ -167,5 +170,6 @@ CHECK_OFFSET(EFI_BOOT_SERVICES, HandleProtocol, 152);
 CHECK_OFFSET(EFI_BOOT_SERVICES, ExitBootServices, 232);
 CHECK_OFFSET(EFI_BOOT_SERVICES, SetWatchdogTimer, 256);
 CHECK_OFFSET(EFI_BOOT_SERVICES, LocateProtocol, 320);
+CHECK_OFFSET(EFI_BOOT_SERVICES, CalculateCrc32, 344);
 
 #endif
