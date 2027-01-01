@@ -1,6 +1,6 @@
 # Hanza
 
-🇺🇸 **English** / [🇷🇺 Русский](README.ru.md)
+🇺🇸 **English**  /  [🇷🇺 Русский](README.ru.md)
 
 An experimental ARM64 operating system kernel.
 
