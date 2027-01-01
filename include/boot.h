@@ -11,6 +11,11 @@ struct framebuffer {
 };
 
 struct boot_info {
+    // Loader allocations accessible at the same addresses during handoff.
+    uint64_t image_base;
+    size_t image_bytes, stack_bytes;
+    void *table_pool;
+    size_t pool_bytes;
     const struct memory_range *ranges;
     size_t range_count;
     uint8_t *bitmap;

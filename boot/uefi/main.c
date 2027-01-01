@@ -1,7 +1,8 @@
 #include "loader.h"
 
 #define STACK_PAGES 4
-#define DATA_PAGES (1 + STACK_PAGES)
+#define POOL_PAGES 32
+#define DATA_PAGES (1 + STACK_PAGES + POOL_PAGES)
 _Static_assert(sizeof(struct boot_info) <= EFI_PAGE_SIZE, "Boot info needs its own page");
 
 // Console and file services must already be finished before the first exit attempt.
@@ -103,19 +104,24 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table)
         return status;
     }
 
-    // One page of boot data followed by a private, downward-growing stack.
+    // Boot info | downward-growing stack | reserved MMU workspace.
     uint64_t data;
     status = boot->AllocatePages(AllocateAnyPages, EfiLoaderData, DATA_PAGES, &data);
     if (!status) {
         status = EFI_LOAD_ERROR;
         if (valid_pages(data, DATA_PAGES)) {
             struct boot_info *info = (void *)data;
+            info->image_base = kernel.base;
+            info->image_bytes = kernel.pages * EFI_PAGE_SIZE;
+            info->stack_bytes = STACK_PAGES * EFI_PAGE_SIZE;
+            info->table_pool = (void *)(data + (1 + STACK_PAGES) * EFI_PAGE_SIZE);
+            info->pool_bytes = POOL_PAGES * EFI_PAGE_SIZE;
             console->OutputString(console, u"hanza.kernel loaded\r\n");
             status = prepare_display(system_table, &info->display);
             if (!status)
                 status = exit_boot_services(boot, image, info, &kernel);
             if (!status)
-                enter_kernel(info, data + DATA_PAGES * EFI_PAGE_SIZE, kernel.entry,
+                enter_kernel(info, (uintptr_t)info->table_pool, kernel.entry,
                              kernel.base, kernel.base + kernel.pages * EFI_PAGE_SIZE);
         }
         boot->FreePages(data, DATA_PAGES);

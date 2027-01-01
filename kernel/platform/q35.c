@@ -5,6 +5,16 @@
 #define COM1 0x3f8
 #define PM_BASE 0x600
 
+bool framebuffer_is_mmio(void)
+{
+    return true; // VGA aperture.
+}
+
+uint64_t serial_mmio_page(void)
+{
+    return 0;
+}
+
 static uint8_t in8(uint16_t port)
 {
     uint8_t byte;

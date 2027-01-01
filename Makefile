@@ -83,7 +83,8 @@ $(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
 	$(LLD_LINK) /machine:$(MACHINE_$*) /subsystem:efi_application /entry:efi_main \
 		/nodefaultlib /timestamp:0 /out:$@ $^
 
-KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h Makefile
+KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h \
+	kernel/hvmm.h kernel/mmu.h Makefile
 build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
@@ -96,6 +97,18 @@ build/%/kernel/pmm.o: kernel/pmm.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
+build/%/kernel/hvmm.o: kernel/hvmm.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/kernel/mmu.o: kernel/arch/%.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $< -o $@
+
+build/%/kernel/switch.o: kernel/arch/%.S Makefile
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) -c $< -o $@
+
 build/arm64/kernel/platform.o: kernel/platform/virt.c
 build/x86_64/kernel/platform.o: kernel/platform/q35.c
 build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/platform.o: $(KERNEL_DEPS)
@@ -103,7 +116,7 @@ build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/pla
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
 
 $(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: \
-		$(addprefix build/%/kernel/,main.o display.o pmm.o platform.o) kernel/kernel.ld
+		$(addprefix build/%/kernel/,main.o display.o pmm.o hvmm.o mmu.o switch.o platform.o) kernel/kernel.ld
 	mkdir -p $(@D)
 	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -o $@ $(filter %.o,$^)
 

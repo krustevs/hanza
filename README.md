@@ -11,8 +11,9 @@ project for [ARM64 and x86-64](docs/adr/0003-parallel-architectures.md).
 ARM64 is the primary development target. On both architectures the
 [UEFI loader](boot/uefi/main.c) reads a separate `hanza.kernel`, exits
 Boot Services and transfers control to [the kernel](kernel/main.c).
-Its shared [physical memory manager](kernel/pmm.c) now allocates and
-frees 4 KiB blocks of RAM without firmware calls.
+The [physical memory manager](kernel/pmm.c) supplies 4 KiB blocks.
+[HVMM](kernel/hvmm.c), the Hanza Virtual Memory Manager (VMM), installs
+the kernel's own translation tables and tests two virtual addresses.
 
 ## Quick start on Apple silicon
 
@@ -33,10 +34,13 @@ Here is one ARM64 run with 512 MiB. Addresses and counts can vary.
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486840 ranges=4 reserved_ranges=57 block_bytes=4096 free=121710
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121707
+PMM usable_KiB=486700 ranges=5 reserved_ranges=57 block_bytes=4096 free=121675
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121672
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121710
+PMM exhausted=reject reserved=ok restored=121675
+HVMM previous=0x47fff000 root=0x45b73000 active=0x45b73000 image=0x45b93000 bitmap=0x45b69b18
+HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121675
 Press Enter to shut down.
 ```
 
@@ -80,10 +84,10 @@ See [hardware independence](docs/adr/0002-hardware-independence.md).
 4. A short [ARM64](boot/uefi/arch/arm64.S) or [x86-64](boot/uefi/arch/x86_64.S)
    routine masks interrupts, switches stacks and passes [boot data](include/boot.h)
    in `x0` or `rdi`. ARM64 also synchronizes instruction and data caches.
-   Both ports retain the existing mappings. The image layout and handoff
+   Both ports initially use the firmware mappings. The image layout and handoff
    are private to this experiment. No stable ABI or address model is set.
 5. [`kernel_entry`](kernel/main.c) initializes and tests the physical
-   memory manager in both modes. In the terminal the kernel reports the
+   memory manager, then runs HVMM. In the terminal the kernel reports the
    results and polls the
    [virt PL011](kernel/platform/virt.c) or [q35 COM1](kernel/platform/q35.c)
    itself. For graphical guests it writes [pixels](kernel/display.c)
@@ -97,13 +101,13 @@ It sorts physical ranges and rejects invalid lengths, misalignment,
 overflow and overlaps. Only ordinary `EfiConventionalMemory` can be used.
 It excludes runtime, persistent and special-purpose memory and any range
 touching the framebuffer. Holes, unknown types, MMIO, firmware, Loader and
-Boot Services memory stay unavailable. This keeps the inherited translation
-tables in use, assuming the firmware correctly reports its own allocations.
+Boot Services memory stay unavailable. Assuming accurate firmware descriptors,
+this protects the inherited tables even after the switch.
 
 Before exiting, the loader reserves space for the raw map, the [range
 list](include/physical.h) and a bitmap. It verifies that loader memory
-covers this storage, the kernel, boot data and stack. Growing the allocation
-or retrying a stale key requires a fresh map and a new range list.
+covers this storage, the kernel, boot data, stack and HVMM workspace.
+Growing the allocation or retrying a stale key requires a fresh map and a new range list.
 
 After exit, the [PMM](kernel/pmm.c) checks the ranges and clears one bit
 per usable block. Only usable RAM contributes to `usable_KiB`. The first
@@ -116,17 +120,49 @@ returns all blocks. Run `make test-memory` for [synthetic cases](tools/test_memo
 The experiment runs on one CPU with interrupts masked. The bitmap lives
 in loader-provided writable memory under the inherited mappings. The PMM
 returns physical numbers, including zero if available, with a separate
-success flag. The test never reads or writes the blocks themselves.
+success flag. The PMM self-test leaves block contents untouched.
 The MMU translates virtual addresses and controls access. Its future page
 size remains open. A 16 KiB ARM64 mapping could use four consecutive 4 KiB
 blocks starting on a 16 KiB boundary. This allocator only hands out single
 blocks today.
+
+## HVMM virtual memory experiment
+
+The loader reserves 128 KiB for tables and exception data. Under the
+[UEFI handoff](https://uefi.org/specs/UEFI/2.10/02_Overview.html), loader
+allocations are accessible at their physical addresses. [HVMM](kernel/hvmm.c)
+keeps that correspondence for the image (RX), boot data, stack, range list,
+bitmap and workspace (RW, non-executable). It also maps the framebuffer
+when present and the UART page on virt. It never casts a PMM block to a
+pointer. The old tables and all loader allocations stay reserved.
+
+| Target | Switch and translation checks |
+| --- | --- |
+| [ARM64](kernel/arch/arm64.c) | Check EL1, then probe inherited translations with `AT`. An [identity-mapped routine](kernel/arch/arm64.S) briefly disables stage 1, sets MAIR, TCR and TTBR0_EL1, disables TTBR1 walks and invalidates cached translations. RAM and ramfb use write-back caching, PL011 uses Device-nGnRnE. |
+| [x86-64](kernel/arch/x86_64.c) | Check four-level paging, physical width, NX support and PAT. [Load](kernel/arch/x86_64.S) private exception tables and CR3 with global pages disabled. Enable supervisor write protection and NX. Use write-back PAT for RAM and uncached PAT for VGA, retaining MTRRs. Serial and power management use I/O ports. |
+
+1. In `make run` or `make run-x86_64`, check that `active` (read back
+   from the CPU) equals `root` and differs from `previous`.
+2. Two virtual pages, `va` and read-only `alias`, initially point to
+   `pa`. A store at `va + 0x800` is visible at `alias + 0x800`. HVMM
+   removes the first mapping, maps the same VA to `remap_pa` and writes
+   a different value. The alias still reads the first value until moved
+   to the second block.
+3. Each edit invalidates the cached translation via [TLBI](https://documentation-service.arm.com/static/670e4dc89fbc7343d3e4cee1#page=29) or [INVLPG](https://cdrdv2-public.intel.com/782157/325384-sdm-vol-3abcd.pdf#page=156). ARM64 checks access
+   with `AT` and `PAR_EL1`. On x86-64 only the two probe instructions
+   can recover from an expected page fault. Both slots must be absent
+   before the blocks are returned. [Automated tests](tools/test_boot.py)
+   independently read guest physical memory through QEMU.
+
+One CPU, masked interrupts and one address space. The two slots, four
+levels and 4 KiB pages are temporary. Other ARM64 granules, a permanent
+address layout, a user ABI and process isolation remain open.
 
 ## Graphical VMs
 
 For the graphical VMs, follow the [UTM guide](docs/utm.md). With both VMs
 stopped, run `make test && make utm`. Press **Play** on **Hanza** (ARM64)
 or **Hanza x86-64**, then press **Enter** at the loader prompt. The kernel
-shows its message for eight seconds and powers off the guest. Each VM
+shows `Hanza HVMM ready` for eight seconds and powers off the guest. Each VM
 keeps its own disk outside the repository.
 `make clean` removes `build/` and leaves both VMs intact.

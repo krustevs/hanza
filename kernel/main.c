@@ -1,5 +1,7 @@
 #include "boot.h"
 #include "platform.h"
+#include "hvmm.h"
+#include "mmu.h"
 #include "pmm.h"
 
 void show_message(const struct framebuffer *fb, const char *message, size_t length);
@@ -108,6 +110,45 @@ static bool test_memory(struct pmm *p, bool serial)
     return true;
 }
 
+_Noreturn void mmu_fault(uint64_t reason, uintptr_t address)
+{
+    print("HVMM fault reason=");
+    number(reason, 16);
+    print(" address=");
+    number(address, 16);
+    print("\r\n");
+    power_off();
+}
+
+static void report_hvmm(const struct hvmm_report *r, const struct boot_info *info, size_t free)
+{
+    print("HVMM previous=");
+    number(r->previous, 16);
+    print(" root=");
+    number(r->root, 16);
+    print(" active=");
+    number(r->active, 16);
+    print(" image=");
+    number(info->image_base, 16);
+    print(" bitmap=");
+    number((uintptr_t)info->bitmap, 16);
+    print("\r\nHVMM va=");
+    number(r->va, 16);
+    print(" alias=");
+    number(r->alias, 16);
+    print(" pa=");
+    number(r->first, 16);
+    print(" read=");
+    number(r->observed, 16);
+    print("\r\nHVMM remap_pa=");
+    number(r->second, 16);
+    print(" read=");
+    number(r->remapped, 16);
+    print(" original=intact readonly=ok unmap=absent restored=");
+    number(free, 10);
+    print("\r\n");
+}
+
 _Noreturn void kernel_entry(const struct boot_info *info)
 {
     static const char message[] = "Hanza kernel entered";
@@ -123,11 +164,19 @@ _Noreturn void kernel_entry(const struct boot_info *info)
             print("PMM failed\r\n");
         power_off();
     }
+    struct hvmm_report report;
+    if (!hvmm_start(info, &memory, &report)) {
+        if (serial)
+            print("HVMM failed\r\n");
+        power_off();
+    }
     if (!serial) {
-        show_message(&info->display, message, sizeof(message) - 1);
+        static const char ready[] = "Hanza HVMM ready";
+        show_message(&info->display, ready, sizeof(ready) - 1);
         power_off();
     }
 
+    report_hvmm(&report, info, memory.free);
     print("Press Enter to shut down.\r\n");
     for (;;) {
         char c = serial_getc();

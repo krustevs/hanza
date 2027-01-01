@@ -2,10 +2,21 @@
 #include "platform.h"
 
 // QEMU virt, PL011 UART already configured by ArmVirt.
-#define UART_DR (*(volatile uint32_t *)0x09000000)
-#define UART_FR (*(volatile uint32_t *)0x09000018)
+#define UART_BASE 0x09000000
+#define UART_DR (*(volatile uint32_t *)UART_BASE)
+#define UART_FR (*(volatile uint32_t *)(UART_BASE + 0x18))
 #define TX_FULL (1u << 5)
 #define RX_EMPTY (1u << 4)
+
+bool framebuffer_is_mmio(void)
+{
+    return false; // ArmVirt ramfb uses normal write-back RAM.
+}
+
+uint64_t serial_mmio_page(void)
+{
+    return UART_BASE;
+}
 
 void serial_putc(char c)
 {
