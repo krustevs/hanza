@@ -1,0 +1,22 @@
+#!/bin/sh
+# Build a 64 MiB raw disk without mounting it or accessing a host device.
+set -eu
+app=$1
+image=$2
+work=$(mktemp -d "$image.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# One MBR EFI System Partition (0xef) from 1 MiB to the end of the disk.
+# The private mtools drive definition is relative to the working directory.
+cp "$app" "$work/BOOTAA64.EFI"
+(
+    cd "$work"
+    export MTOOLSRC="$PWD/mtools.conf"
+    echo 'drive h: file="disk.img" partition=1' > mtools.conf
+    truncate -s 67108864 disk.img
+    mpartition -I -c -h 64 -s 32 -b 2048 -l 129024 -T 0xef h:
+    mformat -F -h 64 -s 32 -H 2048 -v HANZA h:
+    mmd h:/EFI h:/EFI/BOOT
+    mcopy BOOTAA64.EFI h:/EFI/BOOT/
+)
+mv "$work/disk.img" "$image"

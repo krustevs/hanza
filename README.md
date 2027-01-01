@@ -3,13 +3,18 @@ An experimental ARM64 operating system kernel.
 
 ## Run the first ARM64 UEFI application
 
-Requires Make, Clang, lld-link and qemu-system-aarch64 with the EDK II
+Requires Make, Clang, lld-link, mtools and qemu-system-aarch64 with the EDK II
 firmware (edk2-aarch64-code.fd). On macOS with Xcode Command Line Tools,
-Homebrew packages `lld` and `qemu` provide the remaining tools.
+install the remaining tools with `brew install lld mtools qemu`.
 
-Run `make` to build `build/esp/EFI/BOOT/BOOTAA64.EFI`, or `make run` to
-build and boot it on QEMU virt. The application waits for Enter after
-printing the greeting. No kernel is loaded yet.
+| Command | Result |
+| --- | --- |
+| `make` | Compile and link `build/esp/EFI/BOOT/BOOTAA64.EFI`. |
+| `make image` | Package the app in `build/hanza.img`, a 64 MiB raw disk with a FAT32 EFI System Partition. |
+| `make run` | Build and boot the disk read-only on QEMU virt in the terminal. |
+| `make test` | Use Python 3 to check the greeting, keyboard wait and shutdown in headless QEMU. See `build/test-serial.log`. |
+
+The application waits for Enter after printing the greeting. No kernel is loaded yet.
 
 ```text
 Hanza
