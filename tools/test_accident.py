@@ -57,7 +57,7 @@ def boot(arch, command, display):
                 time.sleep(0.1)
             match = re.search(rb"Unarmed test image=" + HEX + rb"\r\n\r\nHANZA ACCIDENT\r\n", data)
             if (not match or data.count(b"HANZA ACCIDENT") != 1 or entered != display or
-                    b"unexpected return" in data or b"Press Enter to shut down" in data):
+                    b"IRQ source=" in data or b"unexpected return" in data or b"Press Enter to shut down" in data):
                 raise SystemExit(f"Wrong fatal path. See {log}")
             base = int(match[1], 16)
             offsets = check_sync(arch, build / "hanza.kernel", base, data,

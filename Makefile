@@ -86,7 +86,7 @@ $(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
 		/nodefaultlib /timestamp:0 /out:$@ $^
 
 KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h \
-	kernel/hvmm.h kernel/mmu.h kernel/exception.h kernel/display.h Makefile
+	kernel/hvmm.h kernel/mmu.h kernel/exception.h kernel/irq.h kernel/display.h Makefile
 build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
@@ -94,6 +94,10 @@ build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
 build/%/accident/main.o: kernel/main.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -DHANZA_ACCIDENT_TEST -c $< -o $@
+
+build/%/kernel/irq.o: kernel/irq.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
 build/%/kernel/exception.o: kernel/exception.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
@@ -140,7 +144,7 @@ build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/pla
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
 
-COMMON_KERNEL := display.o pmm.o hvmm.o mmu.o switch.o platform.o exception.o
+COMMON_KERNEL := display.o pmm.o hvmm.o mmu.o switch.o platform.o exception.o irq.o
 $(ACCIDENTS): build/%/accident/hanza.kernel: build/%/accident/main.o \
 		$(addprefix build/%/kernel/,$(COMMON_KERNEL)) kernel/kernel.ld
 $(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: build/%/kernel/main.o \

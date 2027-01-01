@@ -1,21 +1,23 @@
 #include "exception.h"
+#include "irq.h"
 #include "display.h"
 #include "hvmm.h"
 #include "mmu.h"
 #include "platform.h"
 
-struct probe_state {
+struct cpu_state {
     uintptr_t root, address;
     struct framebuffer display;
     enum probe armed;
     bool seen;
+    struct irq_state irq;
 };
 
-_Static_assert(sizeof(struct probe_state) <= PAGE_BYTES, "Probe state fits in one page");
+_Static_assert(sizeof(struct cpu_state) <= PAGE_BYTES, "CPU state fits in one page");
 
 void exception_init(void *page, const struct boot_info *info)
 {
-    struct probe_state *state = page;
+    struct cpu_state *state = page;
     // HVMM zeroed this page. Keep a second copy to check before drawing.
     state->root = (uintptr_t)info->table_pool;
     state->display = info->display;
@@ -23,14 +25,20 @@ void exception_init(void *page, const struct boot_info *info)
 
 // Use only the reserved page next to our active root, above the kernel stack.
 // In particular, do not assume this layout during the firmware table switch.
-static volatile struct probe_state *current(void)
+static volatile struct cpu_state *current(void)
 {
     uintptr_t root = mmu_root(), sp = (uintptr_t)&root;
     if (root <= (STACK_PAGES + 1) * PAGE_BYTES || root > VA_LIMIT - POOL_PAGES * PAGE_BYTES ||
         sp >= root || root - sp > STACK_PAGES * PAGE_BYTES)
         return NULL;
-    volatile struct probe_state *state = (void *)(root + PAGE_BYTES);
+    volatile struct cpu_state *state = (void *)(root + PAGE_BYTES);
     return state->root == root ? state : NULL;
+}
+
+volatile struct irq_state *current_irq(void)
+{
+    volatile struct cpu_state *state = current();
+    return state && state->armed == NONE ? &state->irq : NULL;
 }
 
 // Keep the serial path independent of the framebuffer and bounded even
@@ -45,7 +53,7 @@ static bool write_text(const char *s)
 
 bool exception_probe(enum probe test, uintptr_t address)
 {
-    volatile struct probe_state *state = current();
+    volatile struct cpu_state *state = current();
     if (!state || state->armed != NONE || test < READ_ABSENT || test > BREAKPOINT)
         return false;
     state->seen = false;
@@ -97,7 +105,7 @@ static _Noreturn void accident(const struct exception *e)
     if (involves(e, root, POOL_PAGES * PAGE_BYTES) ||
         involves(e, root - (STACK_PAGES + 1) * PAGE_BYTES, PAGE_BYTES))
         exception_halt();
-    volatile struct probe_state *state = current();
+    volatile struct cpu_state *state = current();
     if (!state)
         exception_halt();
     const struct framebuffer *fb = hvmm_display(root);
@@ -113,7 +121,7 @@ void exception_dispatch(const struct exception *e, enum probe site, uintptr_t op
 {
     if (site == NONE)
         accident(e);
-    volatile struct probe_state *state = current();
+    volatile struct cpu_state *state = current();
     if (!state || state->armed != site || state->seen ||
         (site != BREAKPOINT && (!e->has_address || state->address != operand ||
                                 e->address != operand)))

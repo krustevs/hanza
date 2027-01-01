@@ -1,4 +1,5 @@
 #include "hvmm.h"
+#include "irq.h"
 #include "exception.h"
 #include "mmu.h"
 #include "platform.h"
@@ -112,6 +113,14 @@ static bool prepare(struct tables *t, const struct boot_info *info)
         (fb->pixels && !pin(t, (uintptr_t)fb->pixels, fb->bytes, video)))
         return false;
 
+    uintptr_t pages[3];
+    unsigned count = irq_pages(pages);
+    if (!count || count > 3)
+        return false;
+    for (unsigned i = 0; i < count; i++)
+        if (pages[i] % PAGE_BYTES || !pin(t, pages[i], PAGE_BYTES, DEVICE_RW))
+            return false;
+
     // Install intermediate tables while inactive. Runtime edits touch leaves only.
     volatile uint64_t *a = leaf(t, SLOT_A, true), *b = leaf(t, SLOT_B, true);
     return a && b && !*a && !*b;
@@ -223,7 +232,8 @@ bool hvmm_start(const struct boot_info *info, struct pmm *p, struct hvmm_report 
     void *scratch = reserve(&t);
     r->previous = mmu_root();
     r->root = (uintptr_t)t.pool;
-    if (!scratch || r->root == r->previous)
+    // Two consecutive pages for architecture tables (full IDT plus GDT).
+    if (!scratch || !reserve(&t) || r->root == r->previous)
         return false;
     mmu_activate(r->root, scratch);
     r->active = mmu_root();

@@ -11,7 +11,8 @@
 2. Press **Enter** in the guest to start the kernel. This is the last
    keyboard input handled by UEFI. The loader obtains the final memory
    map and exits Boot Services.
-3. After the PMM, HVMM and breakpoint self-tests, look for `Hanza HVMM ready`
+3. After the PMM, HVMM, breakpoint and [timer IRQ](interrupts.md) checks,
+   look for `Hanza HVMM ready`
    with an emerald bar divided into eight one-second segments. The
    [kernel](../kernel/main.c) draws directly into the framebuffer and
    shuts down the guest after eight seconds. It uses PSCI on ARM64
@@ -149,8 +150,10 @@ make test-x86_64 FIRMWARE_X86_64="$(brew --prefix qemu)/share/qemu/edk2-x86_64-c
 
 The terminal targets run without a graphical framebuffer. The kernel
 prints `Hanza kernel entered`, the [PMM report](../README.md#physical-memory-experiment),
-the [exception checks](exceptions.md) and the
-[HVMM report](../README.md#hvmm-virtual-memory-experiment). It then polls the serial port for **Enter** and powers off. In this mode no key
+the [exception checks](exceptions.md), the
+[HVMM report](../README.md#hvmm-virtual-memory-experiment) and the
+[timer samples](interrupts.md). It then polls the serial port for
+**Enter** and powers off. In this mode no key
 is required in the loader.
 
 `make test` runs [synthetic memory tests](../tools/test_memory.c) on
@@ -162,7 +165,8 @@ across the two runs. While the guest waits, the test uses QEMU's monitor to
 read both physical samples, compare the loaded segment with the kernel file,
 check the PMM bitmap and inspect the new tables. It checks RX and RW/NX
 permissions and verifies that the boot record is read-only and non-executable.
-Both temporary entries must be clear. The samples are still in free blocks
+Both temporary entries must be clear. The test also checks device page
+attributes and the interrupted loop, timing and quiet windows. The samples are still in free blocks
 because the guest makes no further allocations.
 The test sends `x`, checks that the kernel prompt
 stays visible, sends Enter and allows 10 seconds for shutdown. The third

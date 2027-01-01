@@ -23,13 +23,20 @@ HVMM = re.compile(
     rb"\r\nHVMM remap_pa=" + HEX + rb" read=" + HEX +
     rb" original=intact readonly=ok unmap=absent restored=(\d+)\r\n"
 )
+IRQ = re.compile(
+    rb"IRQ source=(\S+) reference_hz=(\d+) reload=(\d+) masked_ticks=(\d+) masked_irqs=0\r\n"
+    rb"((?:IRQ tick=[^\r\n]+\r\n){8})"
+    rb"IRQ stopped_ticks=(\d+) stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok\r\n"
+)
+TICK = re.compile(rb"IRQ tick=(\d+) id=(\d+) elapsed=(\d+) progress=(\d+) pc=" + HEX +
+                  rb" sp=" + HEX + rb" status=" + HEX)
 REPORT = re.compile(
     rb"PMM usable_KiB=(\d+) ranges=(\d+) reserved_ranges=(\d+) block_bytes=(\d+) free=(\d+)\r\n"
     rb"PMM allocated=(0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+) free=(\d+)\r\n"
     rb"PMM reused=(0x[0-9a-f]+) unaligned=reject double_free=reject\r\n"
     rb"PMM exhausted=reject reserved=ok restored=(\d+)\r\n"
     rb"(?:SYNC [^\r\n]+\r\n){8}" + re.escape(CONTINUED)
-    + HVMM.pattern + re.escape(PROMPT)
+    + HVMM.pattern + rb"((?:IRQ [^\r\n]+\r\n){10})" + re.escape(PROMPT)
 )
 
 
@@ -83,6 +90,41 @@ def check_sync(arch, kernel, base, output, va, alias, root=None, fatal=None):
     return offsets
 
 
+def check_irq(arch, offsets, base, root, report):
+    arm = arch == "arm64"
+    match = IRQ.fullmatch(report)
+    if not match:
+        raise SystemExit(f"Invalid IRQ report: {report!r}")
+    source, hz, reload, masked, samples, stopped = match.groups()
+    hz, reload, masked, stopped = map(int, (hz, reload, masked, stopped))
+    if arm:
+        valid = source in (b"GICv2/CNTV", b"GICv3/CNTV") and reload == hz // 100
+    else:
+        valid = source == b"xAPIC/PM" and hz == 3579545
+    if not valid or not reload or min(masked, stopped) < 2 * hz // 100:
+        raise SystemExit(f"Incorrect clock or quiet windows: {report!r}")
+
+    previous, work = 0, -1
+    for i, line in enumerate(samples.splitlines(), 1):
+        tick = TICK.fullmatch(line)
+        if not tick:
+            raise SystemExit(f"Malformed tick: {line!r}")
+        n, irq, elapsed, progress, pc, sp, status = (int(v, 0) for v in tick.groups())
+        if (n != i or irq != (27 if arm else 64) or progress <= work or
+                not base + offsets["irq_begin"] <= pc < base + offsets["irq_end"] or
+                not root - 16384 <= sp < root or
+                (arm and (sp % 16 or status & 0xf00003df != 0x60000345)) or
+                (not arm and (sp % 8 or status & 0x601 != 0x601))):
+            raise SystemExit(f"Wrong IRQ or interrupted context: {line!r}")
+        # Scheduling can delay delivery, especially on TCG. Bound cumulative
+        # rate rather than insisting on evenly spaced host timestamps.
+        if not previous < elapsed <= hz or elapsed * 400 < 3 * n * hz:
+            raise SystemExit(f"IRQ timing outside bounds: {line!r}")
+        previous, work = elapsed, progress
+    print(f"PASS: {source.decode()} 8 IRQs in {1000 * previous / hz:.2f} ms, "
+          "interrupted work, masked expiry and stopped timer")
+
+
 def check_memory(log, loader, mib):
     output = log.read_bytes()
     prefix = loader + b"hanza.kernel loaded\r\n" + ENTRY
@@ -92,7 +134,7 @@ def check_memory(log, loader, mib):
         raise SystemExit(f"Missing or malformed kernel report. See {log}")
     (kib, ranges, reserved, block, total, a, b, c, left, reused, restored,
      previous, root, active, image, bitmap, va, alias, first, value, second, other, final) = (
-        int(value, 0) for value in match.groups()
+        int(value, 0) for value in match.groups()[:-1]
     )
     if not (
         0 < ranges <= total and reserved > 0 and block == 4096
@@ -105,8 +147,9 @@ def check_memory(log, loader, mib):
         and value == 0x48414e5a41303031 and other == 0x48414e5a41303032
     ):
         raise SystemExit(f"Inconsistent memory accounting. See {log}")
-    check_sync(log.parent.name, log.parent / "esp/EFI/HANZA/hanza.kernel",
-               image, report, va, alias, root)
+    offsets = check_sync(log.parent.name, log.parent / "esp/EFI/HANZA/hanza.kernel",
+                         image, report, va, alias, root)
+    check_irq(log.parent.name, offsets, image, root, match.groups()[-1])
     return total
 
 
@@ -174,6 +217,35 @@ def check_physical(channel, log):
             if not (entry & 1 and root < table < root + len(pool)):
                 raise SystemExit(f"Invalid HVMM table path. See {log}")
 
+    # In a headless boot the only device pages are the UART (on virt)
+    # and the exact controller registers for the interface in use.
+    arm = build.name == "arm64"
+    devices = {0xfee00000, 0xfec00000}
+    if arm:
+        v3 = b"IRQ source=GICv3/" in log.read_bytes()
+        devices = {0x9000000, 0x8000000} | ({0x80a0000, 0x80b0000} if v3 else {0x8010000})
+
+    def device_pages(table, shift, prefix):
+        start = table - root
+        for i in range(512):
+            offset = start + 8 * i
+            entry = int.from_bytes(pool[offset:offset + 8], "little")
+            if not entry:
+                continue
+            va = prefix | (i << shift)
+            pa = entry & 0x0000fffffffff000
+            if shift > 12:
+                if not (entry & 1 and root < pa < root + len(pool)):
+                    raise SystemExit(f"Invalid intermediate table. See {log}")
+                yield from device_pages(pa, shift - 9, va)
+            elif va in devices or (entry & (0x1c if arm else 0x98)):
+                flags = (3 | 4 | 1024 | 3 << 53) if arm else (3 | 0x18 | 1 << 63)
+                if (entry & ~(0 if arm else 0x60)) != va | flags:
+                    raise SystemExit(f"Wrong device mapping at {va:#x}. See {log}")
+                yield va
+
+    if set(device_pages(root, 39, 0)) != devices:
+        raise SystemExit(f"Unexpected device page set. See {log}")
     if leaf(va) or leaf(alias):
         raise SystemExit(f"HVMM leaf still present. See {log}")
     info = root - 5 * 4096
@@ -194,6 +266,10 @@ def check_physical(channel, log):
 
 def boot(command, image, log, expected, *, reject=False):
     drive = f"if=virtio,readonly=on,format=raw,file={image}"
+    # Preserve independent CPU evidence on TCG. QEMU's diagnostic text
+    # format is version-specific, so the assertions use the saved guest PCs.
+    if not reject and "tcg" in command:
+        command = [*command, "-d", "int", "-D", str(log.with_suffix(".int.log"))]
     host, guest = socket.socketpair()
     monitor = ["-chardev", f"socket,id=verify,fd={guest.fileno()}",
                "-mon", "chardev=verify,mode=control"]

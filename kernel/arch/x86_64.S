@@ -16,7 +16,7 @@ switch_root:
     ret
 
 // IDT gates point to successive 16-byte entries. Supply a sentinel only
-// where the CPU did not push an error code. No external IRQ gates.
+// where the CPU did not push an error code.
 .globl exception_stubs
 .balign 16
 exception_stubs:
@@ -29,12 +29,21 @@ exception_stubs:
     pushq $-1
     .endif
     pushq $\n
-    jmp synchronous
+    jmp common_entry
     .endif
     .balign 16
     .endr
 
-synchronous:
+    .set vector, 32
+    .rept 224
+    pushq $-1
+    pushq $vector
+    jmp common_entry
+    .balign 16
+    .set vector, vector+1
+    .endr
+
+common_entry:
     // Vector, error, RIP, CS, RFLAGS, RSP, SS. The processor aligned the
     // stack before pushing. Seven words plus 15 GPRs align the SysV call.
     cmpw $8, 24(%rsp)
@@ -74,8 +83,9 @@ probe_confirmed:
 
 // Deliberately trap with RSP 8 mod 16 and DF set. The handler must clear
 // DF for C, and IRETQ must restore it together with the original RSP.
-.globl probe_breakpoint, breakpoint_site, breakpoint_resume
-probe_breakpoint:
+.macro prepare_probe
+    pushq %rdi
+    pushq $0
     pushq %rbp
     pushq %rbx
     pushq %r12
@@ -92,11 +102,43 @@ probe_breakpoint:
     .endr
     std
     stc
+.endm
+
+.globl irq_work, irq_begin, irq_end
+irq_work:
+    prepare_probe
+    movq 72(%rsp), %rdi
+    movl $65536, %ecx
+    sti
+irq_begin:
+    leaq 1(%rdi), %rdi
+    loop irq_begin                 // Neither LEA nor LOOP changes flags.
+    pushfq
+    cli
+irq_end:
+    cld
+    testq %rcx, %rcx
+    jne failed
+    movq 80(%rsp), %rcx
+    addq $65536, %rcx
+    cmpq %rdi, %rcx
+    jne failed
+    movq $0x102, %rcx
+    movq $0x105, %rdi
+    testq $0x200, (%rsp)           // IF set on return from the last IRQ.
+    jz failed
+    andq $-513, (%rsp)
+    jmp check_probe
+
+.globl probe_breakpoint, breakpoint_site, breakpoint_resume
+probe_breakpoint:
+    prepare_probe
 breakpoint_site:
     int3
 breakpoint_resume:
     pushfq
     cld
+check_probe:
     .set sentinel, 0x100
     .irp reg,rax,rbx,rcx,rdx,rsi,rdi,r8,r9,r10,r11,r12,r13,r14,r15
     cmpq $sentinel, %\reg
@@ -127,4 +169,5 @@ restore:
     popq %r12
     popq %rbx
     popq %rbp
+    addq $16, %rsp
     ret

@@ -18,6 +18,8 @@ Hanza — единый проект экспериментального [мик
 [Обработчик синхронных исключений](docs/exceptions.ru.md) разрешает возврат
 только из ожидаемых проверок. При неожиданном сбое ядро выводит
 **HANZA ACCIDENT** и останавливается.
+После успешных проверок [аппаратный таймер](docs/interrupts.ru.md) восемь
+раз прерывает работающий цикл. Ядро проверяет возврат и останавливает таймер.
 
 ## Быстрый старт на Apple Silicon
 
@@ -35,23 +37,28 @@ RAM и проверяет отказ при усечённом ядре. Ещё 
 архитектуры проверяют аварийный вывод в консоль и на экран. UTM для тестов
 не требуется.
 Для запуска вручную выполните `make run` или `make run-x86_64`.
-Вот пример для ARM64 с 512 МиБ. Семь строк с проверками доступа к памяти
-пропущены. Адреса и числа могут отличаться.
+Вот пример для ARM64 с 512 МиБ. Пропущены семь проверок доступа
+к памяти и шесть промежуточных тиков. Адреса и числа могут отличаться.
 
 ```text
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486692 ranges=5 reserved_ranges=57 block_bytes=4096 free=121673
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121670
+PMM usable_KiB=486684 ranges=5 reserved_ranges=57 block_bytes=4096 free=121671
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121668
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121673
+PMM exhausted=reject reserved=ok restored=121671
 ...
-SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b969a8 sp=0x45b70e80 status=0x600003c5
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b952d4 sp=0x45b6ee80 status=0x600003c5
 SYNC continued registers=ok stack=ok flags=ok masked=ok
-HVMM previous=0x47fff000 root=0x45b71000 active=0x45b71000 image=0x45b91000 bitmap=0x45b67b18
+HVMM previous=0x47fff000 root=0x45b6f000 active=0x45b6f000 image=0x45b8f000 bitmap=0x45b65b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121673
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121671
+IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480240 masked_irqs=0
+IRQ tick=1 id=27 elapsed=240147 progress=33135571 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+...
+IRQ tick=8 id=27 elapsed=1920982 progress=299251489 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+IRQ stopped_ticks=480511 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
 Press Enter to shut down.
 ```
 
@@ -106,7 +113,8 @@ Press Enter to shut down.
    передачи управления действуют в рамках эксперимента. Постоянный ABI
    и модель адресации пока не выбраны.
 5. [`kernel_entry`](kernel/main.c) в обоих режимах запускает и проверяет
-   менеджер физической памяти, затем запускает HVMM. В терминале ядро выводит
+   менеджер физической памяти, затем запускает HVMM, проверяет точку останова
+   и прерывания таймера. В терминале ядро выводит
    результаты и опрашивает
    [PL011 на virt](kernel/platform/virt.c) или [COM1 на q35](kernel/platform/q35.c).
    В графическом режиме оно [рисует текст](kernel/display.c) прямо в
@@ -160,7 +168,8 @@ Press Enter to shut down.
 [HVMM](kernel/hvmm.c) сохраняет это соответствие для образа ядра (чтение и
 исполнение), загрузочных данных (только чтение без исполнения), стека,
 списка диапазонов, битовой карты и рабочей области (чтение и запись без
-исполнения). Также он отображает видеобуфер при его наличии и страницу UART на virt. Для доступа к блоку PMM
+исполнения). Также он отображает видеобуфер при его наличии, страницу UART
+на virt и [страницы контроллеров прерываний](docs/interrupts.ru.md). Для доступа к блоку PMM
 нужно создать отображение. Старые таблицы и память загрузчика остаются в резерве.
 
 | Цель | Переключение и проверка перевода адресов |
@@ -183,7 +192,7 @@ Press Enter to shut down.
    Ядро возвращает блоки PMM, когда оба адреса уже недоступны.
    [Автотест](tools/test_boot.py) независимо читает физическую память через QEMU.
 
-Пока работает один процессор в одном адресном пространстве с замаскированными
+Проверка HVMM идёт на одном процессоре в одном адресном пространстве с замаскированными
 прерываниями. Два адреса, четыре уровня таблиц и страницы по 4 КиБ выбраны
 для опыта. Другие размеры страниц ARM64, постоянная раскладка адресов,
 пользовательский ABI и изоляция процессов остаются открытыми вопросами.

@@ -16,6 +16,8 @@ The [physical memory manager](kernel/pmm.c) supplies 4 KiB blocks.
 the kernel's own translation tables and tests two virtual addresses.
 The [synchronous exception handler](docs/exceptions.md) returns only from
 expected probes. Unexpected faults halt the kernel with **HANZA ACCIDENT**.
+A [hardware timer](docs/interrupts.md) then interrupts a running loop
+eight times. The kernel checks each return and stops the timer.
 
 ## Quick start on Apple silicon
 
@@ -31,23 +33,29 @@ This tests synthetic memory maps on the host, then boots each architecture
 with 256 and 512 MiB in QEMU and checks rejection of a truncated kernel.
 Two extra boots per architecture check the serial and graphical fatal paths.
 UTM is optional. Run `make run` or `make run-x86_64` to try it yourself.
-Here is one ARM64 run with 512 MiB, omitting seven memory probe lines.
+Here is one ARM64 run with 512 MiB, omitting seven memory probes
+and six intermediate ticks.
 Addresses and counts can vary.
 
 ```text
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486692 ranges=5 reserved_ranges=57 block_bytes=4096 free=121673
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121670
+PMM usable_KiB=486684 ranges=5 reserved_ranges=57 block_bytes=4096 free=121671
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121668
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121673
+PMM exhausted=reject reserved=ok restored=121671
 ...
-SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b969a8 sp=0x45b70e80 status=0x600003c5
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b952d4 sp=0x45b6ee80 status=0x600003c5
 SYNC continued registers=ok stack=ok flags=ok masked=ok
-HVMM previous=0x47fff000 root=0x45b71000 active=0x45b71000 image=0x45b91000 bitmap=0x45b67b18
+HVMM previous=0x47fff000 root=0x45b6f000 active=0x45b6f000 image=0x45b8f000 bitmap=0x45b65b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121673
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121671
+IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480240 masked_irqs=0
+IRQ tick=1 id=27 elapsed=240147 progress=33135571 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+...
+IRQ tick=8 id=27 elapsed=1920982 progress=299251489 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+IRQ stopped_ticks=480511 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
 Press Enter to shut down.
 ```
 
@@ -95,7 +103,8 @@ See [hardware independence](docs/adr/0002-hardware-independence.md).
    Both ports initially use the firmware mappings. The image layout and handoff
    are private to this experiment. No stable ABI or address model is set.
 5. [`kernel_entry`](kernel/main.c) initializes and tests the physical
-   memory manager, then runs HVMM. In the terminal the kernel reports the
+   memory manager, then runs HVMM, the breakpoint probe and the timer test.
+   In the terminal the kernel reports the
    results and polls the
    [virt PL011](kernel/platform/virt.c) or [q35 COM1](kernel/platform/q35.c)
    itself. For graphical guests it writes [pixels](kernel/display.c)
@@ -141,8 +150,9 @@ The loader reserves 128 KiB for tables and exception data. Under the
 allocations are accessible at their physical addresses. [HVMM](kernel/hvmm.c)
 keeps that correspondence for the image (RX), boot data (read-only,
 non-executable), stack, range list, bitmap and workspace (RW, non-executable).
-It also maps the framebuffer when present and the UART page on virt. It never casts a PMM block to a
-pointer. The old tables and all loader allocations stay reserved.
+It also maps the framebuffer when present, the UART page on virt and the
+[interrupt controller pages](docs/interrupts.md). It never casts a PMM
+block to a pointer. The old tables and all loader allocations stay reserved.
 
 | Target | Switch and translation checks |
 | --- | --- |
@@ -162,7 +172,7 @@ pointer. The old tables and all loader allocations stay reserved.
    Both slots must be absent before the blocks are returned. [Automated tests](tools/test_boot.py)
    independently read guest physical memory through QEMU.
 
-One CPU, masked interrupts and one address space. The two slots, four
+HVMM runs on one CPU in one address space with IRQs masked. The two slots, four
 levels and 4 KiB pages are temporary. Other ARM64 granules, a permanent
 address layout, a user ABI and process isolation remain open.
 

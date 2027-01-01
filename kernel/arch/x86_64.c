@@ -1,5 +1,6 @@
 #include "mmu.h"
 #include "exception.h"
+#include "irq.h"
 
 #define PRESENT 1ULL
 #define WRITABLE (1ULL << 1)
@@ -87,9 +88,9 @@ struct gate {
 
 struct exception_tables {
     uint64_t gdt[4];
-    struct gate idt[32];
+    struct gate idt[256];
 };
-_Static_assert(sizeof(struct exception_tables) <= PAGE_BYTES, "Exception table storage");
+_Static_assert(sizeof(struct exception_tables) <= 2 * PAGE_BYTES, "Exception table storage");
 
 __attribute__((visibility("hidden"))) extern const char exception_stubs[][16];
 extern void switch_root(uint64_t root, const struct descriptor_register *gdtr,
@@ -103,7 +104,7 @@ void mmu_activate(uint64_t root, void *scratch)
     tables->gdt[2] = 0x00cf93000000ffffULL;
     // Same CPL and code attributes. A distinct CS identifies nested faults.
     tables->gdt[3] = tables->gdt[1];
-    for (unsigned i = 0; i < 32; i++) {
+    for (unsigned i = 0; i < 256; i++) {
         uintptr_t pc = (uintptr_t)exception_stubs[i];
         tables->idt[i] = (struct gate){pc, 24, 0x8e00, pc >> 16, pc >> 32, 0};
     }
@@ -146,7 +147,7 @@ struct x86_frame {
     uint64_t vector, error, rip, cs, flags, rsp, ss;
 };
 _Static_assert(sizeof(struct x86_frame) == 176 && offsetof(struct x86_frame, rip) == 136,
-               "Keep in sync with synchronous in x86_64.S");
+               "Keep in sync with common_entry in x86_64.S");
 
 __attribute__((visibility("hidden"))) extern const char breakpoint_resume[], probe_confirmed[];
 
@@ -157,6 +158,16 @@ void x86_exception(struct x86_frame *f, uintptr_t cr2)
         .code = f->vector, .detail = f->error, .has_detail = f->error != UINT64_MAX,
         .pc = f->rip, .sp = f->rsp, .status = f->flags,
     };
+    if (f->vector >= 32) {
+        e.reason = "UNEXPECTED IRQ";
+        uint64_t flags;
+        __asm__ volatile("pushfq; popq %0" : "=r"(flags));
+        // DF and IF clear here. The interrupted probe had DF, IF and CF set.
+        if (!irq_handle(&e, f->rdi) || (flags & 0x600) || f->ss != 16 ||
+            (f->flags & 0x601) != 0x601)
+            exception_dispatch(&e, NONE, 0);
+        return;
+    }
     enum probe site = NONE;
     switch (f->vector) {
     case 0: e.reason = "DIVIDE ERROR"; break;
@@ -191,4 +202,15 @@ void x86_exception(struct x86_frame *f, uintptr_t cr2)
     exception_dispatch(&e, site, f->rdi);
     if (site != BREAKPOINT)
         f->rip = (uintptr_t)probe_confirmed;
+}
+
+// Only the enabled MMIO xAPIC mode is supported by this experiment.
+uintptr_t local_apic_base(void)
+{
+    if (!(features(1, false) & (1 << 9)))
+        return 0;
+    uint64_t base = msr(0x1b);
+    if ((base & 0xc00) != 0x800)
+        return 0;
+    return mmu_address(base);
 }

@@ -80,8 +80,9 @@ alignment. The kernel uses integer registers only and x86-64 has no red zone.
 ## Limits
 
 The private frames apply to the current kernel and one stack after the
-HVMM handoff. There is no stable context ABI, external interrupt handling,
-timer interrupt, scheduler, user mode, IPC or debugger here.
+HVMM handoff. The [timer IRQ test](interrupts.md) runs separately after
+the probes, only on normal boots. There is no stable context ABI,
+scheduler, user mode, IPC or debugger here.
 
 An unexpected synchronous fault takes a one-way path. Serial output has
 bounded waits. The kernel checks the read-only boot record, a second

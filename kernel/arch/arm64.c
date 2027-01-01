@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "mmu.h"
 #include "exception.h"
+#include "irq.h"
 
 #define READ_SYS(reg) ({ uint64_t v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define PA_MASK 0x0000fffffffff000ULL
@@ -164,4 +165,17 @@ void arm_exception(struct arm_frame *f)
     exception_dispatch(&e, site, f->x[0]);
     // ELR points at BRK itself. Only the named continuation can resume.
     f->pc = site == BREAKPOINT ? (uintptr_t)breakpoint_resume : (uintptr_t)probe_confirmed;
+}
+
+// IRQ entry shares the integer frame, never the synchronous recovery path.
+// ESR and FAR are not valid IRQ inputs. Leave ELR and SPSR untouched.
+void arm_irq(struct arm_frame *f)
+{
+    struct exception e = {
+        .arch = "ARM64", .reason = "UNEXPECTED IRQ",
+        .pc = f->pc, .sp = f->sp, .status = f->status,
+    };
+    if (!irq_handle(&e, f->x[0]) || !(READ_SYS(daif) & 0x80) || (f->sp & 15) ||
+        (f->status & 0xf00003df) != 0x60000345) // NZCV, EL1h, only IRQ unmasked.
+        exception_dispatch(&e, NONE, 0);
 }

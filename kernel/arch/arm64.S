@@ -26,7 +26,7 @@ switch_root:
     ret
 switch_end:
 
-// Only synchronous exceptions at EL1 using SP_EL1 enter C (offset 0x200).
+// EL1h synchronous (0x200) and IRQ (0x280).
 .balign 2048
 vectors:
     .rept 4
@@ -35,7 +35,9 @@ vectors:
     .endr
     b synchronous
     .balign 128
-    .rept 11
+    b interrupt
+    .balign 128
+    .rept 10
     b exception_halt
     .balign 128
     .endr
@@ -48,6 +50,13 @@ nested:
 synchronous:
     sub sp, sp, #288
     stp x0, x1, [sp]
+    mov w1, #0
+    b save
+interrupt:
+    sub sp, sp, #288
+    stp x0, x1, [sp]
+    mov w1, #1
+save:
     adr x0, nested
     msr vbar_el1, x0
     isb
@@ -68,13 +77,19 @@ synchronous:
     add x0, sp, #288
     stp x30, x0, [sp, #240]
     mrs x0, elr_el1
-    mrs x1, spsr_el1
-    stp x0, x1, [sp, #256]
+    mrs x2, spsr_el1
+    stp x0, x2, [sp, #256]
+    cbnz w1, 1f
     mrs x0, esr_el1
     mrs x1, far_el1
     stp x0, x1, [sp, #272]
     mov x0, sp
     bl arm_exception
+    b 2f
+1:
+    mov x0, sp
+    bl arm_irq
+2:
     ldp x0, x1, [sp, #256]
     msr elr_el1, x0
     msr spsr_el1, x1
@@ -120,9 +135,8 @@ probe_confirmed:
     mov w0, #1
     ret
 
-// Distinct integer sentinels, original SP and a stack canary across BRK.
-.globl probe_breakpoint, breakpoint_site, breakpoint_resume
-probe_breakpoint:
+// Both probes save the caller and check the same stack canary and GPRs.
+.macro prepare_probe
     sub sp, sp, #128
     stp x18, x19, [sp, #16]
     stp x20, x21, [sp, #32]
@@ -132,11 +146,46 @@ probe_breakpoint:
     stp x28, x29, [sp, #96]
     str x30, [sp, #112]
     mov x29, sp
+    str x0, [sp, #8]
     mov x0, #0x123
     str x0, [sp]
     .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30
     mov x\n, #(0x100+\n)
     .endr
+.endm
+
+.globl irq_work, irq_begin, irq_end
+irq_work:
+    prepare_probe
+    ldr x0, [sp, #8]
+    mov x1, #65536
+    cmp xzr, xzr
+    msr daifclr, #2
+irq_begin:
+    add x0, x0, #1
+    sub x1, x1, #1
+    cbnz x1, irq_begin
+    mrs x1, daif
+    msr daifset, #2
+irq_end:
+    b.ne failed
+    b.cc failed
+    b.mi failed
+    b.vs failed
+    and x1, x1, #0x3c0
+    cmp x1, #0x340
+    b.ne failed
+    ldr x1, [sp, #8]
+    add x1, x1, #65536
+    cmp x0, x1
+    b.ne failed
+    mov x0, #0x100
+    mov x1, #0x101
+    b check_probe
+
+.globl probe_breakpoint, breakpoint_site, breakpoint_resume
+probe_breakpoint:
+    prepare_probe
     cmp xzr, xzr
 breakpoint_site:
     brk #9
@@ -145,6 +194,7 @@ breakpoint_resume:
     b.cc failed
     b.mi failed
     b.vs failed
+check_probe:
     .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30
     cmp x\n, #(0x100+\n)
     b.ne failed

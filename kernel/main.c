@@ -1,6 +1,7 @@
 #include "boot.h"
 #include "platform.h"
 #include "hvmm.h"
+#include "irq.h"
 #include "display.h"
 #include "pmm.h"
 
@@ -137,6 +138,42 @@ static void report_hvmm(const struct hvmm_report *r, const struct boot_info *inf
     print("\r\n");
 }
 
+static void report_irq(const volatile struct irq_state *s)
+{
+    print("IRQ source=");
+    print(s->clock.source);
+    print(" reference_hz=");
+    number(s->clock.hz, 10);
+    print(" reload=");
+    number(s->clock.reload, 10);
+    print(" masked_ticks=");
+    number(s->masked, 10);
+    print(" masked_irqs=0\r\n");
+    for (unsigned i = 0; i < s->count; i++) {
+        const volatile struct irq_sample *sample = &s->samples[i];
+        print("IRQ tick=");
+        number(i + 1, 10);
+        print(" id=");
+        number(sample->id, 10);
+        print(" elapsed=");
+        number(sample->elapsed, 10);
+        print(" progress=");
+        number(sample->progress, 10);
+        print(" pc=");
+        number(sample->pc, 16);
+        print(" sp=");
+        number(sample->sp, 16);
+        print(" status=");
+        number(sample->status, 16);
+        print("\r\n");
+    }
+    print("IRQ stopped_ticks=");
+    number(s->stopped, 10);
+    print(" stopped_irqs=0 spurious=");
+    number(s->spurious, 10);
+    print(" registers=ok stack=ok flags=ok masked=ok\r\n");
+}
+
 _Noreturn void kernel_entry(const struct boot_info *info)
 {
     static const char message[] = "Hanza kernel entered";
@@ -175,6 +212,12 @@ _Noreturn void kernel_entry(const struct boot_info *info)
     print("ERROR: unexpected return\r\n");
     power_off();
 #endif
+    const volatile struct irq_state *irq = irq_test();
+    if (!irq) {
+        if (serial)
+            print("IRQ self-test failed\r\n");
+        power_off();
+    }
     if (!serial) {
         static const char ready[] = "Hanza HVMM ready";
         show_message(&info->display, ready, sizeof(ready) - 1);
@@ -182,6 +225,7 @@ _Noreturn void kernel_entry(const struct boot_info *info)
     }
 
     report_hvmm(&report, info, memory.free);
+    report_irq(irq);
     print("Press Enter to shut down.\r\n");
     for (;;) {
         char c = serial_getc();
