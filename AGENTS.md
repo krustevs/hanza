@@ -1,6 +1,6 @@
 # Hanza development workflow
 
-**English** | [Русский](AGENTS.ru.md)
+🇺🇸 **English** / [🇷🇺 Русский](AGENTS.ru.md)
 
 GitHub (`krustevs/hanza`) is the source of truth for this project.
 Apply these rules to every task, including follow-up tasks in the same chat.
@@ -40,8 +40,9 @@ Apply these rules to every task, including follow-up tasks in the same chat.
 - Maintain a Russian translation of every substantive documentation file,
   including the README, ADRs, guides and these agent instructions. Keep
   translations alongside the English originals using the `.ru.md` suffix.
-- Provide reciprocal language links at the top of each document. Link to
-  Russian versions of related documentation from Russian pages.
+- Provide reciprocal language links at the top of each document. Match the
+  flag, emphasis and separator formatting in `README.md` and `README.ru.md`.
+  Link to Russian versions of related documentation from Russian pages.
 - Create or update both language versions in the same commit. Translations
   must preserve the technical meaning, commands and decisions of the
   English original; if the versions disagree, the English original is

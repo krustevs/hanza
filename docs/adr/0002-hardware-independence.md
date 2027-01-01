@@ -1,6 +1,6 @@
 # ADR-0002: Hardware independence and platform separation
 
-**English** | [Русский](0002-hardware-independence.ru.md)
+🇺🇸 **English** / [🇷🇺 Русский](0002-hardware-independence.ru.md)
 
 - Status: Accepted
 - Date: 2026-12-31

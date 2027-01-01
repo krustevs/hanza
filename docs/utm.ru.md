@@ -1,6 +1,6 @@
 # Hanza в UTM на Apple Silicon
 
-[English](utm.md) | **Русский**
+[🇺🇸 English](utm.md) / **🇷🇺 Русский**
 
 ## Повседневное использование
 
