@@ -1,4 +1,7 @@
 # Hanza
+
+**English** | [Русский](README.ru.md)
+
 An experimental ARM64 operating system kernel.
 
 ## Run the first ARM64 UEFI application

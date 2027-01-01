@@ -1,5 +1,7 @@
 # Hanza in UTM on Apple silicon
 
+**English** | [Русский](utm.ru.md)
+
 ## Daily use
 
 Select **Hanza** in UTM and press **Play**. After the firmware splash,

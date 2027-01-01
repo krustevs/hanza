@@ -1,5 +1,7 @@
 # Hanza development workflow
 
+**English** | [Русский](AGENTS.ru.md)
+
 GitHub (`krustevs/hanza`) is the source of truth for this project.
 Apply these rules to every task, including follow-up tasks in the same chat.
 
@@ -31,3 +33,21 @@ Apply these rules to every task, including follow-up tasks in the same chat.
 4. If a conflict occurs or a push is rejected, preserve everyone's changes,
    stop the affected work and tell the user what happened. Never force-push
    or discard local work to resolve a conflict.
+
+## Documentation language
+
+- English is the canonical language of the project documentation.
+- Maintain a Russian translation of every substantive documentation file,
+  including the README, ADRs, guides and these agent instructions. Keep
+  translations alongside the English originals using the `.ru.md` suffix.
+- Provide reciprocal language links at the top of each document. Link to
+  Russian versions of related documentation from Russian pages.
+- Create or update both language versions in the same commit. Translations
+  must preserve the technical meaning, commands and decisions of the
+  English original; if the versions disagree, the English original is
+  authoritative. Translating an accepted ADR must not change its substance.
+- Keep source-code identifiers, source-code comments and commit messages
+  in English. Do not duplicate source code or local build artifacts solely
+  for translation.
+- `AGENTS.md` is the authoritative agent instruction file; `AGENTS.ru.md`
+  is its Russian translation for readers.
