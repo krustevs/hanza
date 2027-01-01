@@ -19,9 +19,15 @@ Apply these rules to every task, including follow-up tasks in the same chat.
 
 1. Run checks appropriate to the changes and review the diff. Fix failures
    before committing. Stage only files or hunks belonging to this stage.
-2. Commit each verified stage with an informative message. Push it to the
+2. After every development stage, run `make test && make utm` yourself from
+   the repository root. Fix test failures and rerun the sequence before
+   updating the VM. Verify the update succeeded and leave Hanza stopped so
+   the user can press Play in UTM to boot the tested build. If the VM is in
+   use or the update is blocked, preserve its state, report the blocker and
+   retry when safe. Never force-stop the VM or bypass the updater's checks.
+3. Commit each verified stage with an informative message. Push it to the
    corresponding branch on GitHub immediately and verify the remote commit ID.
    Do not create empty commits for read-only tasks.
-3. If a conflict occurs or a push is rejected, preserve everyone's changes,
+4. If a conflict occurs or a push is rejected, preserve everyone's changes,
    stop the affected work and tell the user what happened. Never force-push
    or discard local work to resolve a conflict.
