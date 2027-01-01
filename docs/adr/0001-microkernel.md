@@ -4,10 +4,11 @@
 
 - Status: Accepted
 - Date: 2026-12-31
+- Updated: 2027-01-01 (target architectures, see [ADR-0003](0003-parallel-architectures.md))
 
 ## Context
 
-Hanza is an experimental general-purpose operating system kernel targeting ARM64. Its architecture should be suitable for investigating performance, isolation, security, and fault tolerance without being constrained by compatibility with an existing operating system.
+Hanza is an experimental general-purpose operating system kernel targeting ARM64 and x86-64, with ARM64 as its primary development target (see [ADR-0003](0003-parallel-architectures.md)). Its architecture should be suitable for investigating performance, isolation, security, and fault tolerance without being constrained by compatibility with an existing operating system.
 
 ## Decision
 

@@ -4,10 +4,11 @@
 
 - Status: Accepted
 - Date: 2026-12-31
+- Updated: 2027-01-01 (parallel architecture development, see [ADR-0003](0003-parallel-architectures.md))
 
 ## Context
 
-Hanza initially targets the QEMU ARM64 `virt` platform, with the long-term possibility of supporting real ARM64 computers. The initial development platform must not dictate the architecture of the entire kernel.
+Hanza initially targets the QEMU ARM64 `virt` platform and will develop an x86-64 port in parallel, as specified in [ADR-0003](0003-parallel-architectures.md), with the long-term possibility of supporting real computers on both architectures. The initial development platform must not dictate the architecture of the entire kernel.
 
 ## Decision
 
@@ -22,11 +23,11 @@ The following principles apply:
 - Keep UEFI-specific boot code separate from the kernel. After exiting UEFI Boot Services, the kernel must be capable of operating without those services.
 - Introduce hardware abstractions incrementally as concrete requirements arise.
 
-QEMU is Hanza's first supported hardware platform, not the foundation of its architecture.
+QEMU is Hanza's first supported hardware platform, not the foundation of its architecture. This principle applies equally to the x86-64 reference platform.
 
 ## Rationale
 
-This separation reduces coupling to the initial virtual machine and makes future ports to other ARM64 platforms easier.
+This separation reduces coupling to the initial virtual machine, enables shared kernel logic across ARM64 and x86-64, and makes future ports to other hardware platforms easier.
 
 ## Consequences
 
