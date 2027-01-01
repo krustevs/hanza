@@ -1,4 +1,5 @@
 #include "hvmm.h"
+#include "exception.h"
 #include "mmu.h"
 #include "platform.h"
 
@@ -46,8 +47,11 @@ static volatile uint64_t *leaf(struct tables *t, uintptr_t va, bool create)
                 return NULL;
             *entry = mmu_table((uintptr_t)next);
         }
-        uint64_t offset = mmu_address(*entry) - (uintptr_t)t->pool;
-        if (offset >= t->used || offset % PAGE_BYTES)
+        uint64_t descriptor = *entry;
+        uint64_t pa = mmu_address(descriptor);
+        uint64_t offset = pa - (uintptr_t)t->pool;
+        if (offset < 2 * PAGE_BYTES || offset >= t->used || offset % PAGE_BYTES ||
+            !mmu_matches(descriptor, mmu_table(pa)))
             return NULL;
         table = (void *)(t->pool + offset);
     }
@@ -75,10 +79,11 @@ static bool prepare(struct tables *t, const struct boot_info *info)
 {
     uintptr_t pool = (uintptr_t)t->pool, data = (uintptr_t)info;
     uintptr_t ranges = (uintptr_t)info->ranges, bitmap = (uintptr_t)info->bitmap;
-    if (!t->limit || !valid_page(t, pool, pool) || !t->bytes || t->bytes % PAGE_BYTES ||
+    if (!t->limit || !valid_page(t, pool, pool) || t->bytes != POOL_PAGES * PAGE_BYTES ||
         t->bytes > VA_LIMIT - pool || t->bytes > t->limit - pool ||
         !valid_page(t, data, data) || pool <= data || pool - data < PAGE_BYTES ||
         pool - data - PAGE_BYTES != info->stack_bytes ||
+        info->stack_bytes != STACK_PAGES * PAGE_BYTES ||
         bitmap < ranges || info->range_count > (bitmap - ranges) / sizeof(*info->ranges) ||
         info->bitmap_bytes > UINTPTR_MAX - bitmap)
         return false;
@@ -88,9 +93,15 @@ static bool prepare(struct tables *t, const struct boot_info *info)
         if (!mmu_handoff_page(a, DATA_RW))
             return false;
     }
-    if (!reserve(t) ||
-        !pin(t, info->image_base, info->image_bytes, IMAGE_RX) ||
-        !pin(t, data, pool - data + t->bytes, DATA_RW) ||
+    if (!reserve(t)) // Root, followed by a private, writable exception page.
+        return false;
+    void *state = reserve(t);
+    if (!state)
+        return false;
+    exception_init(state, info);
+    if (!pin(t, info->image_base, info->image_bytes, IMAGE_RX) ||
+        !pin(t, data, PAGE_BYTES, DATA_RO) ||
+        !pin(t, data + PAGE_BYTES, info->stack_bytes + t->bytes, DATA_RW) ||
         !pin(t, ranges, bitmap + info->bitmap_bytes - ranges, DATA_RW))
         return false;
 
@@ -104,6 +115,39 @@ static bool prepare(struct tables *t, const struct boot_info *info)
     // Install intermediate tables while inactive. Runtime edits touch leaves only.
     volatile uint64_t *a = leaf(t, SLOT_A, true), *b = leaf(t, SLOT_B, true);
     return a && b && !*a && !*b;
+}
+
+// Recheck pinned identity mappings without following pointers from boot_info.
+// The only possible table pages are in the bounded, still resident pool.
+static bool pinned(struct tables *t, uintptr_t va, enum access access)
+{
+    volatile uint64_t *entry = leaf(t, va, false);
+    return entry && mmu_matches(*entry, mmu_leaf(va, access));
+}
+
+const struct framebuffer *hvmm_display(uintptr_t root)
+{
+    size_t bytes = POOL_PAGES * PAGE_BYTES;
+    if (root != mmu_root() || root <= (STACK_PAGES + 1) * PAGE_BYTES ||
+        root > VA_LIMIT - bytes)
+        return NULL;
+    struct tables t = {.pool = (void *)root, .used = bytes};
+    uintptr_t data = root - (STACK_PAGES + 1) * PAGE_BYTES;
+    if (!pinned(&t, data, DATA_RO))
+        return NULL;
+    const struct boot_info *info = (const void *)data;
+    const struct framebuffer *fb = &info->display;
+    uintptr_t base = (uintptr_t)fb->pixels;
+    if ((uintptr_t)info->table_pool != root || !base || base % sizeof(uint32_t) ||
+        base >= VA_LIMIT || fb->bytes > VA_LIMIT - base || fb->bgr > 1 ||
+        fb->width < 320 || fb->height < 200 || fb->stride < fb->width ||
+        (uint64_t)fb->stride * fb->height > fb->bytes / sizeof(uint32_t))
+        return NULL;
+    enum access video = framebuffer_is_mmio() ? DEVICE_RW : DATA_RW;
+    for (uintptr_t a = base - base % PAGE_BYTES; a < base + fb->bytes; a += PAGE_BYTES)
+        if (!pinned(&t, a, video))
+            return NULL;
+    return fb;
 }
 
 // Only the two temporary slots can change. Never overwrite a valid mapping.

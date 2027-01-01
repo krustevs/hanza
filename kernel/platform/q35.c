@@ -22,11 +22,22 @@ static uint8_t in8(uint16_t port)
     return byte;
 }
 
+bool serial_try_putc(char c)
+{
+    unsigned attempts = 10000;
+    while (!(in8(COM1 + 5) & 0x20)) {
+        if (!--attempts)
+            return false;
+        __asm__ volatile("pause");
+    }
+    __asm__ volatile("outb %0, %1" : : "a"(c), "d"((uint16_t)COM1));
+    return true;
+}
+
 void serial_putc(char c)
 {
-    while (!(in8(COM1 + 5) & 0x20))
-        __asm__ volatile("pause");
-    __asm__ volatile("outb %0, %1" : : "a"(c), "d"((uint16_t)COM1));
+    while (!serial_try_putc(c))
+        ;
 }
 
 char serial_getc(void)

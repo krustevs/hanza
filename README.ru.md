@@ -15,6 +15,9 @@ Hanza — единый проект экспериментального [мик
 [HVMM](kernel/hvmm.c) (Hanza Virtual Memory Manager) — менеджер виртуальной
 памяти (VMM). Он переключает процессор на таблицы ядра и проверяет перевод
 двух виртуальных адресов.
+[Обработчик синхронных исключений](docs/exceptions.ru.md) разрешает возврат
+только из ожидаемых проверок. При неожиданном сбое ядро выводит
+**HANZA ACCIDENT** и останавливается.
 
 ## Быстрый старт на Apple Silicon
 
@@ -28,21 +31,27 @@ make test
 
 Сначала на компьютере разработчика выполняются тесты с искусственными
 картами памяти. Затем QEMU загружает каждую архитектуру с 256 и 512 МиБ
-RAM и проверяет отказ при усечённом ядре. UTM для тестов не требуется.
+RAM и проверяет отказ при усечённом ядре. Ещё два запуска для каждой
+архитектуры проверяют аварийный вывод в консоль и на экран. UTM для тестов
+не требуется.
 Для запуска вручную выполните `make run` или `make run-x86_64`.
-Вот пример для ARM64 с 512 МиБ. Адреса и числа могут отличаться.
+Вот пример для ARM64 с 512 МиБ. Семь строк с проверками доступа к памяти
+пропущены. Адреса и числа могут отличаться.
 
 ```text
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486700 ranges=5 reserved_ranges=57 block_bytes=4096 free=121675
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121672
+PMM usable_KiB=486692 ranges=5 reserved_ranges=57 block_bytes=4096 free=121673
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121670
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121675
-HVMM previous=0x47fff000 root=0x45b73000 active=0x45b73000 image=0x45b93000 bitmap=0x45b69b18
+PMM exhausted=reject reserved=ok restored=121673
+...
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b969a8 sp=0x45b70e80 status=0x600003c5
+SYNC continued registers=ok stack=ok flags=ok masked=ok
+HVMM previous=0x47fff000 root=0x45b71000 active=0x45b71000 image=0x45b91000 bitmap=0x45b67b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121675
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121673
 Press Enter to shut down.
 ```
 
@@ -55,6 +64,7 @@ Press Enter to shut down.
 | Создать загрузочные диски | `make image` | `make image-arm64` | `make image-x86_64` |
 | Запустить в терминале | — | `make run` или `make run-arm64` | `make run-x86_64` |
 | Проверить в QEMU | `make test` | `make test-arm64` | `make test-x86_64` |
+| Получить снимок [HANZA ACCIDENT](docs/exceptions.ru.md) | — | `make accident-arm64` | `make accident-x86_64` |
 | Обновить остановленные машины UTM | `make utm` | `make utm-arm64` | `make utm-x86_64` |
 
 ## Варианты загрузки
@@ -148,9 +158,9 @@ Press Enter to shut down.
 При [передаче управления из UEFI](https://uefi.org/specs/UEFI/2.10/02_Overview.html)
 выделенная загрузчиком память доступна по адресам, равным физическим.
 [HVMM](kernel/hvmm.c) сохраняет это соответствие для образа ядра (чтение и
-исполнение), загрузочных данных, стека, списка диапазонов, битовой карты
-и рабочей области (чтение и запись без исполнения). Также он отображает
-видеобуфер при его наличии и страницу UART на virt. Для доступа к блоку PMM
+исполнение), загрузочных данных (только чтение без исполнения), стека,
+списка диапазонов, битовой карты и рабочей области (чтение и запись без
+исполнения). Также он отображает видеобуфер при его наличии и страницу UART на virt. Для доступа к блоку PMM
 нужно создать отображение. Старые таблицы и память загрузчика остаются в резерве.
 
 | Цель | Переключение и проверка перевода адресов |
@@ -168,8 +178,8 @@ Press Enter to shut down.
    на второй блок.
 3. После каждого изменения ядро сбрасывает сохранённый перевод адреса через
    [TLBI](https://documentation-service.arm.com/static/670e4dc89fbc7343d3e4cee1#page=29) или [INVLPG](https://cdrdv2-public.intel.com/782157/325384-sdm-vol-3abcd.pdf#page=156).
-   ARM64 проверяет доступ через `AT` и `PAR_EL1`. На x86-64 возврат из
-   ожидаемой ошибки страницы возможен только для двух проверочных инструкций.
+   ARM64 сначала проверяет доступ через `AT` и `PAR_EL1`. Затем обе архитектуры
+   вызывают реальные ошибки доступа к памяти на двух [проверочных командах](docs/exceptions.ru.md).
    Ядро возвращает блоки PMM, когда оба адреса уже недоступны.
    [Автотест](tools/test_boot.py) независимо читает физическую память через QEMU.
 

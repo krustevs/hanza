@@ -1,7 +1,5 @@
 #include "loader.h"
 
-#define STACK_PAGES 4
-#define POOL_PAGES 32
 #define DATA_PAGES (1 + STACK_PAGES + POOL_PAGES)
 _Static_assert(sizeof(struct boot_info) <= EFI_PAGE_SIZE, "Boot info needs its own page");
 

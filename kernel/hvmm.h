@@ -10,6 +10,7 @@ struct hvmm_report {
     uint64_t first, second, observed, remapped;
 };
 
+const struct framebuffer *hvmm_display(uintptr_t root);
 bool hvmm_start(const struct boot_info *info, struct pmm *p, struct hvmm_report *report);
 
 #endif

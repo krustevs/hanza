@@ -4,10 +4,13 @@
 #include "physical.h"
 
 // Private to a matching loader/kernel build. No firmware callbacks.
+#define STACK_PAGES 4
+#define POOL_PAGES 32
+
 struct framebuffer {
     volatile uint32_t *pixels;
     size_t bytes;
-    uint32_t width, height, stride;
+    uint32_t width, height, stride, bgr;
 };
 
 struct boot_info {

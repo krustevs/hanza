@@ -1,10 +1,8 @@
 #include "boot.h"
 #include "platform.h"
 #include "hvmm.h"
-#include "mmu.h"
+#include "display.h"
 #include "pmm.h"
-
-void show_message(const struct framebuffer *fb, const char *message, size_t length);
 
 static void print(const char *text)
 {
@@ -110,16 +108,6 @@ static bool test_memory(struct pmm *p, bool serial)
     return true;
 }
 
-_Noreturn void mmu_fault(uint64_t reason, uintptr_t address)
-{
-    print("HVMM fault reason=");
-    number(reason, 16);
-    print(" address=");
-    number(address, 16);
-    print("\r\n");
-    power_off();
-}
-
 static void report_hvmm(const struct hvmm_report *r, const struct boot_info *info, size_t free)
 {
     print("HVMM previous=");
@@ -170,6 +158,23 @@ _Noreturn void kernel_entry(const struct boot_info *info)
             print("HVMM failed\r\n");
         power_off();
     }
+    if (!exception_probe(BREAKPOINT, 0)) {
+        if (serial)
+            print("Exception self-test failed\r\n");
+        power_off();
+    }
+#ifdef HANZA_ACCIDENT_TEST
+    // Repeat a known instruction with no outstanding recovery request.
+    print("Unarmed test image=");
+    number(info->image_base, 16);
+    print("\r\n");
+    if (serial)
+        probe_breakpoint();
+    else
+        probe_absent(report.va);
+    print("ERROR: unexpected return\r\n");
+    power_off();
+#endif
     if (!serial) {
         static const char ready[] = "Hanza HVMM ready";
         show_message(&info->display, ready, sizeof(ready) - 1);

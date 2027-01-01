@@ -14,6 +14,8 @@ Boot Services and transfers control to [the kernel](kernel/main.c).
 The [physical memory manager](kernel/pmm.c) supplies 4 KiB blocks.
 [HVMM](kernel/hvmm.c), the Hanza Virtual Memory Manager (VMM), installs
 the kernel's own translation tables and tests two virtual addresses.
+The [synchronous exception handler](docs/exceptions.md) returns only from
+expected probes. Unexpected faults halt the kernel with **HANZA ACCIDENT**.
 
 ## Quick start on Apple silicon
 
@@ -27,20 +29,25 @@ make test
 
 This tests synthetic memory maps on the host, then boots each architecture
 with 256 and 512 MiB in QEMU and checks rejection of a truncated kernel.
+Two extra boots per architecture check the serial and graphical fatal paths.
 UTM is optional. Run `make run` or `make run-x86_64` to try it yourself.
-Here is one ARM64 run with 512 MiB. Addresses and counts can vary.
+Here is one ARM64 run with 512 MiB, omitting seven memory probe lines.
+Addresses and counts can vary.
 
 ```text
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486700 ranges=5 reserved_ranges=57 block_bytes=4096 free=121675
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121672
+PMM usable_KiB=486692 ranges=5 reserved_ranges=57 block_bytes=4096 free=121673
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121670
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121675
-HVMM previous=0x47fff000 root=0x45b73000 active=0x45b73000 image=0x45b93000 bitmap=0x45b69b18
+PMM exhausted=reject reserved=ok restored=121673
+...
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b969a8 sp=0x45b70e80 status=0x600003c5
+SYNC continued registers=ok stack=ok flags=ok masked=ok
+HVMM previous=0x47fff000 root=0x45b71000 active=0x45b71000 image=0x45b91000 bitmap=0x45b67b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121675
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121673
 Press Enter to shut down.
 ```
 
@@ -52,6 +59,7 @@ Press **Enter** to shut down, or **Ctrl+A** then lowercase **x** to quit QEMU.
 | Build boot disks | `make image` | `make image-arm64` | `make image-x86_64` |
 | Boot in the terminal | — | `make run` or `make run-arm64` | `make run-x86_64` |
 | Test in QEMU | `make test` | `make test-arm64` | `make test-x86_64` |
+| Capture [HANZA ACCIDENT](docs/exceptions.md) | — | `make accident-arm64` | `make accident-x86_64` |
 | Refresh stopped UTM VMs | `make utm` | `make utm-arm64` | `make utm-x86_64` |
 
 ## Boot targets
@@ -131,9 +139,9 @@ blocks today.
 The loader reserves 128 KiB for tables and exception data. Under the
 [UEFI handoff](https://uefi.org/specs/UEFI/2.10/02_Overview.html), loader
 allocations are accessible at their physical addresses. [HVMM](kernel/hvmm.c)
-keeps that correspondence for the image (RX), boot data, stack, range list,
-bitmap and workspace (RW, non-executable). It also maps the framebuffer
-when present and the UART page on virt. It never casts a PMM block to a
+keeps that correspondence for the image (RX), boot data (read-only,
+non-executable), stack, range list, bitmap and workspace (RW, non-executable).
+It also maps the framebuffer when present and the UART page on virt. It never casts a PMM block to a
 pointer. The old tables and all loader allocations stay reserved.
 
 | Target | Switch and translation checks |
@@ -149,9 +157,9 @@ pointer. The old tables and all loader allocations stay reserved.
    a different value. The alias still reads the first value until moved
    to the second block.
 3. Each edit invalidates the cached translation via [TLBI](https://documentation-service.arm.com/static/670e4dc89fbc7343d3e4cee1#page=29) or [INVLPG](https://cdrdv2-public.intel.com/782157/325384-sdm-vol-3abcd.pdf#page=156). ARM64 checks access
-   with `AT` and `PAR_EL1`. On x86-64 only the two probe instructions
-   can recover from an expected page fault. Both slots must be absent
-   before the blocks are returned. [Automated tests](tools/test_boot.py)
+   with `AT` and `PAR_EL1` first. Both architectures then exercise actual
+   memory faults at the two [probe instructions](docs/exceptions.md).
+   Both slots must be absent before the blocks are returned. [Automated tests](tools/test_boot.py)
    independently read guest physical memory through QEMU.
 
 One CPU, masked interrupts and one address space. The two slots, four

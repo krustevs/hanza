@@ -1,4 +1,5 @@
 #include "mmu.h"
+#include "exception.h"
 
 #define PRESENT 1ULL
 #define WRITABLE (1ULL << 1)
@@ -85,13 +86,12 @@ struct gate {
 };
 
 struct exception_tables {
-    uint64_t gdt[3];
+    uint64_t gdt[4];
     struct gate idt[32];
 };
 _Static_assert(sizeof(struct exception_tables) <= PAGE_BYTES, "Exception table storage");
 
-__attribute__((visibility("hidden"))) extern void page_fault(void);
-__attribute__((visibility("hidden"))) extern void fatal_exception(void);
+__attribute__((visibility("hidden"))) extern const char exception_stubs[][16];
 extern void switch_root(uint64_t root, const struct descriptor_register *gdtr,
                         const struct descriptor_register *idtr);
 
@@ -101,9 +101,11 @@ void mmu_activate(uint64_t root, void *scratch)
     // Supervisor code and data, accessed bits already set.
     tables->gdt[1] = 0x00af9b000000ffffULL;
     tables->gdt[2] = 0x00cf93000000ffffULL;
+    // Same CPL and code attributes. A distinct CS identifies nested faults.
+    tables->gdt[3] = tables->gdt[1];
     for (unsigned i = 0; i < 32; i++) {
-        uintptr_t pc = (uintptr_t)(i == 14 ? page_fault : fatal_exception);
-        tables->idt[i] = (struct gate){pc, 8, 0x8e00, pc >> 16, pc >> 32, 0};
+        uintptr_t pc = (uintptr_t)exception_stubs[i];
+        tables->idt[i] = (struct gate){pc, 24, 0x8e00, pc >> 16, pc >> 32, 0};
     }
     struct descriptor_register gdtr = {sizeof(tables->gdt) - 1, (uintptr_t)tables->gdt};
     struct descriptor_register idtr = {sizeof(tables->idt) - 1, (uintptr_t)tables->idt};
@@ -121,4 +123,72 @@ void mmu_activate(uint64_t root, void *scratch)
 void mmu_invalidate(uintptr_t va)
 {
     __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+}
+
+bool mmu_matches(uint64_t entry, uint64_t expected)
+{
+    // Hardware may set Accessed and Dirty on our mappings.
+    return (entry & ~0x60ULL) == expected;
+}
+
+bool mmu_absent(uintptr_t va)
+{
+    return exception_probe(READ_ABSENT, va);
+}
+
+bool mmu_readonly(uintptr_t va)
+{
+    return exception_probe(WRITE_PROTECTED, va);
+}
+
+struct x86_frame {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t vector, error, rip, cs, flags, rsp, ss;
+};
+_Static_assert(sizeof(struct x86_frame) == 176 && offsetof(struct x86_frame, rip) == 136,
+               "Keep in sync with synchronous in x86_64.S");
+
+__attribute__((visibility("hidden"))) extern const char breakpoint_resume[], probe_confirmed[];
+
+void x86_exception(struct x86_frame *f, uintptr_t cr2)
+{
+    struct exception e = {
+        .arch = "x86-64", .reason = "CPU EXCEPTION",
+        .code = f->vector, .detail = f->error, .has_detail = f->error != UINT64_MAX,
+        .pc = f->rip, .sp = f->rsp, .status = f->flags,
+    };
+    enum probe site = NONE;
+    switch (f->vector) {
+    case 0: e.reason = "DIVIDE ERROR"; break;
+    case 1: e.reason = "DEBUG"; break;
+    case 3:
+        e.reason = "BREAKPOINT";
+        // Unlike BRK, INT3 already saved the following instruction.
+        if (f->rip == (uintptr_t)breakpoint_resume && !e.has_detail) {
+            e.reason = "INT3";
+            site = BREAKPOINT;
+        }
+        break;
+    case 6: e.reason = "INVALID OPCODE"; break;
+    case 13: e.reason = "GENERAL PROTECTION"; break;
+    case 14:
+        e.reason = "PAGE FAULT";
+        e.address = cr2;
+        e.has_address = true;
+        if (f->error == 0) {
+            e.reason = "PAGE FAULT - UNMAPPED READ";
+            if (f->rip == (uintptr_t)probe_absent)
+                site = READ_ABSENT;
+        } else if (f->error == 3) {
+            e.reason = "PAGE FAULT - WRITE DENIED";
+            if (f->rip == (uintptr_t)probe_readonly)
+                site = WRITE_PROTECTED;
+        }
+        break;
+    }
+    if (f->cs != 8 || f->ss != 16 || (f->flags & (1 << 9)))
+        site = NONE;
+    exception_dispatch(&e, site, f->rdi);
+    if (site != BREAKPOINT)
+        f->rip = (uintptr_t)probe_confirmed;
 }

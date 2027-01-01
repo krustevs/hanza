@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "mmu.h"
+#include "exception.h"
 
 #define READ_SYS(reg) ({ uint64_t v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define PA_MASK 0x0000fffffffff000ULL
@@ -97,11 +98,70 @@ void mmu_invalidate(uintptr_t va)
 bool mmu_absent(uintptr_t va)
 {
     // PAR_EL1.F=1, FST=0b000111: a level 3 translation fault.
-    return (translate(va, false) & 0x7f) == ((7 << 1) | 1);
+    return (translate(va, false) & 0x7f) == ((7 << 1) | 1) &&
+           exception_probe(READ_ABSENT, va);
 }
 
 bool mmu_readonly(uintptr_t va)
 {
-    // Check the write permission fault without taking a data abort.
-    return (translate(va, true) & 0x7f) == ((15 << 1) | 1);
+    // Keep the independent AT check before taking a real data abort.
+    return (translate(va, true) & 0x7f) == ((15 << 1) | 1) &&
+           exception_probe(WRITE_PROTECTED, va);
+}
+
+bool mmu_matches(uint64_t entry, uint64_t expected)
+{
+    return entry == expected;
+}
+
+struct arm_frame {
+    uint64_t x[31], sp, pc, status, esr, far;
+};
+_Static_assert(sizeof(struct arm_frame) == 288 && offsetof(struct arm_frame, pc) == 256,
+               "Keep in sync with synchronous in arm64.S");
+
+__attribute__((visibility("hidden"))) extern const char breakpoint_site[], breakpoint_resume[];
+__attribute__((visibility("hidden"))) extern const char probe_confirmed[];
+
+void arm_exception(struct arm_frame *f)
+{
+    unsigned ec = (f->esr >> 26) & 63, fsc = f->esr & 63;
+    struct exception e = {
+        .arch = "ARM64", .reason = "SYNCHRONOUS EXCEPTION",
+        .code = ec, .detail = f->esr, .has_detail = true,
+        .pc = f->pc, .sp = f->sp, .status = f->status,
+    };
+    enum probe site = NONE;
+    if (ec == 0x3c) {
+        e.reason = "BRK";
+        if (f->esr == 0xf2000009 && f->pc == (uintptr_t)breakpoint_site)
+            site = BREAKPOINT;
+    } else if (ec == 0x25 || ec == 0x21) {
+        bool data = ec == 0x25;
+        e.reason = data ? "DATA ABORT" : "INSTRUCTION ABORT";
+        // Report FAR only for precise translation/permission aborts.
+        if (((fsc >= 4 && fsc <= 7) || (fsc >= 12 && fsc <= 15)) &&
+            !(f->esr & (1 << 10))) {
+            e.has_address = true;
+            e.address = f->far;
+        }
+        // Same-EL, 32-bit instruction, level 3. No table walk, cache
+        // maintenance, external abort, invalid FAR or unrelated syndrome.
+        if (f->esr == 0x96000007) {
+            e.reason = "DATA ABORT - UNMAPPED READ";
+            if (f->pc == (uintptr_t)probe_absent)
+                site = READ_ABSENT;
+        } else if (f->esr == 0x9600004f) {
+            e.reason = "DATA ABORT - WRITE DENIED";
+            if (f->pc == (uintptr_t)probe_readonly)
+                site = WRITE_PROTECTED;
+        }
+    } else if (ec == 0) {
+        e.reason = "UNDEFINED INSTRUCTION";
+    }
+    if ((f->status & 0x3df) != 0x3c5 || (f->sp & 15))
+        site = NONE; // Masked, AArch64 EL1h only.
+    exception_dispatch(&e, site, f->x[0]);
+    // ELR points at BRK itself. Only the named continuation can resume.
+    f->pc = site == BREAKPOINT ? (uintptr_t)breakpoint_resume : (uintptr_t)probe_confirmed;
 }

@@ -20,6 +20,6 @@ void mmu_activate(uint64_t root, void *scratch);
 void mmu_invalidate(uintptr_t va);
 bool mmu_absent(uintptr_t va);
 bool mmu_readonly(uintptr_t va);
-_Noreturn void mmu_fault(uint64_t reason, uintptr_t address);
+bool mmu_matches(uint64_t entry, uint64_t expected);
 
 #endif

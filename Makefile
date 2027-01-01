@@ -7,6 +7,8 @@ ARCHES := arm64 x86_64
 APP_arm64 := build/arm64/esp/EFI/BOOT/BOOTAA64.EFI
 APP_x86_64 := build/x86_64/esp/EFI/BOOT/BOOTX64.EFI
 LOADERS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/load.efi)
+ACCIDENTS := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.kernel)
+ACCIDENT_IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.img)
 KERNELS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/hanza.kernel)
 IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/hanza.img)
 
@@ -33,7 +35,7 @@ BOOT_x86_64 = "$(QEMU_X86_64)" -machine q35 -accel tcg -cpu max -vga none \
 QEMU_BOOT = $(BOOT_$*) -smp 1 -display none -net none
 
 .PHONY: all $(ARCHES) image run test test-memory utm clean \
-	$(foreach action,image run test utm,$(addprefix $(action)-,$(ARCHES)))
+	$(foreach action,image run test utm accident,$(addprefix $(action)-,$(ARCHES)))
 
 all: $(ARCHES)
 $(ARCHES): %: build/%/esp/EFI/HANZA/hanza.kernel
@@ -84,8 +86,16 @@ $(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
 		/nodefaultlib /timestamp:0 /out:$@ $^
 
 KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h \
-	kernel/hvmm.h kernel/mmu.h Makefile
+	kernel/hvmm.h kernel/mmu.h kernel/exception.h kernel/display.h Makefile
 build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/accident/main.o: kernel/main.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -DHANZA_ACCIDENT_TEST -c $< -o $@
+
+build/%/kernel/exception.o: kernel/exception.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
 
@@ -115,10 +125,14 @@ build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/pla
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
 
-$(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: \
-		$(addprefix build/%/kernel/,main.o display.o pmm.o hvmm.o mmu.o switch.o platform.o) kernel/kernel.ld
+COMMON_KERNEL := display.o pmm.o hvmm.o mmu.o switch.o platform.o exception.o
+$(ACCIDENTS): build/%/accident/hanza.kernel: build/%/accident/main.o \
+		$(addprefix build/%/kernel/,$(COMMON_KERNEL)) kernel/kernel.ld
+$(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: build/%/kernel/main.o \
+		$(addprefix build/%/kernel/,$(COMMON_KERNEL)) kernel/kernel.ld
+$(KERNELS) $(ACCIDENTS):
 	mkdir -p $(@D)
-	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -o $@ $(filter %.o,$^)
+	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -Map=$@.map -o $@ $(filter %.o,$^)
 
 image: $(IMAGES)
 image-arm64 image-x86_64: image-%: build/%/hanza.img
@@ -127,6 +141,14 @@ build/arm64/hanza.img: $(APP_arm64)
 build/x86_64/hanza.img: $(APP_x86_64)
 $(IMAGES): build/%/hanza.img: build/%/esp/EFI/HANZA/hanza.kernel tools/image.sh
 	sh tools/image.sh $(APP_$*) $@
+
+build/arm64/accident/hanza.img: $(APP_arm64)
+build/x86_64/accident/hanza.img: $(APP_x86_64)
+$(ACCIDENT_IMAGES): build/%/accident/hanza.img: build/%/accident/hanza.kernel tools/image.sh
+	sh tools/image.sh $(APP_$*) $@ build/$*/accident/hanza.kernel
+
+accident-arm64 accident-x86_64: accident-%: build/%/accident/hanza.img
+	$(PYTHON) -B tools/test_accident.py $* $(QEMU_BOOT)
 
 run: run-arm64
 run-arm64 run-x86_64: run-%: build/%/hanza.img
@@ -143,8 +165,9 @@ build/test-memory: tools/test_memory.c boot/uefi/memory_map.c kernel/pmm.c \
 	$(CLANG) -std=c11 -O2 -Wall -Wextra -Iinclude -Iboot/uefi -Ikernel $(filter %.c,$^) -o $@
 
 test: test-arm64 test-x86_64
-test-arm64 test-x86_64: test-%: build/%/hanza.img test-memory
+test-arm64 test-x86_64: test-%: build/%/hanza.img build/%/accident/hanza.img test-memory
 	$(PYTHON) tools/test_boot.py $* $(QEMU_BOOT)
+	$(PYTHON) -B tools/test_accident.py $* $(QEMU_BOOT)
 
 utm: $(IMAGES)
 	$(PYTHON) tools/update_utm.py $(ARCHES)

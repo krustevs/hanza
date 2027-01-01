@@ -18,11 +18,22 @@ uint64_t serial_mmio_page(void)
     return UART_BASE;
 }
 
+bool serial_try_putc(char c)
+{
+    unsigned attempts = 10000;
+    while (UART_FR & TX_FULL) {
+        if (!--attempts)
+            return false;
+        __asm__ volatile("yield");
+    }
+    UART_DR = c;
+    return true;
+}
+
 void serial_putc(char c)
 {
-    while (UART_FR & TX_FULL)
-        __asm__ volatile("yield");
-    UART_DR = c;
+    while (!serial_try_putc(c))
+        ;
 }
 
 char serial_getc(void)

@@ -14,6 +14,7 @@ import time
 TARGETS = {"arm64": "ARM64", "x86_64": "x86-64"}
 ENTRY = b"Hanza kernel entered\r\n"
 PROMPT = b"Press Enter to shut down.\r\n"
+CONTINUED = b"SYNC continued registers=ok stack=ok flags=ok masked=ok\r\n"
 HEX = rb"(0x[0-9a-f]+)"
 HVMM = re.compile(
     rb"HVMM previous=" + HEX + rb" root=" + HEX + rb" active=" + HEX +
@@ -27,8 +28,59 @@ REPORT = re.compile(
     rb"PMM allocated=(0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+) free=(\d+)\r\n"
     rb"PMM reused=(0x[0-9a-f]+) unaligned=reject double_free=reject\r\n"
     rb"PMM exhausted=reject reserved=ok restored=(\d+)\r\n"
+    rb"(?:SYNC [^\r\n]+\r\n){8}" + re.escape(CONTINUED)
     + HVMM.pattern + re.escape(PROMPT)
 )
+
+
+def symbols(kernel):
+    # ld.lld's map gives symbol offsets within the position-independent ELF.
+    lines = kernel.with_suffix(".kernel.map").read_text().splitlines()
+    return {row[-1]: int(row[0], 16) for row in map(str.split, lines)
+            if len(row) == 5 and row[0] != "VMA"}
+
+
+def check_sync(arch, kernel, base, output, va, alias, root=None, fatal=None):
+    arm = arch == "arm64"
+    offsets = symbols(kernel)
+    trap = "breakpoint_site" if arm else "breakpoint_resume"
+    if offsets["breakpoint_resume"] - offsets["breakpoint_site"] != (4 if arm else 1):
+        raise SystemExit("Incorrect breakpoint instruction length")
+    fault = "DATA ABORT" if arm else "PAGE FAULT"
+    read = (fault + " - UNMAPPED READ", "probe_absent", 0x25 if arm else 14,
+            0x96000007 if arm else 0)
+    write = (fault + " - WRITE DENIED", "probe_readonly", 0x25 if arm else 14,
+             0x9600004f if arm else 3)
+    brk = ("BRK", trap, 0x3c, 0xf2000009) if arm else ("INT3", trap, 3, None)
+    expected = [(read, va), (read, alias), (write, alias + 0x800), (read, va),
+                (read, alias), (read, va), (read, alias), (brk, None)]
+    lines = [s[5:] for s in output.split(b"\r\n") if s.startswith(b"SYNC ")]
+    if not lines or lines.pop() != CONTINUED[5:-2]:
+        raise SystemExit("Missing post-return register and stack check")
+    if fatal is not None:
+        expected.append((read, va) if fatal == "display" else (brk, None))
+        lines.append(output.split(b"HANZA ACCIDENT\r\n")[-1].split(b"\r\n")[0])
+    if len(lines) != len(expected):
+        raise SystemExit(f"Incorrect number of exceptions: {lines}")
+    for line, ((reason, name, code, detail), address) in zip(lines, expected):
+        prefix = f"{TARGETS[arch]} {reason} code={code:#x}"
+        if detail is not None:
+            prefix += f" detail={detail:#x}"
+        prefix += f" pc={base + offsets[name]:#x}"
+        if address is not None:
+            prefix += f" address={address:#x}"
+        match = re.fullmatch(re.escape(prefix.encode()) + rb" sp=" + HEX + rb" status=" + HEX, line)
+        if not match:
+            raise SystemExit(f"Expected {prefix} with SP and status, got {line!r}")
+        sp, status = (int(v, 16) for v in match.groups())
+        if name == trap and ((arm and status >> 28 & 15 != 6) or
+                             (not arm and (status & 0x401 != 0x401 or sp % 16 != 8))):
+            raise SystemExit(f"Incorrect breakpoint flags or SP: {line!r}")
+        if root and not root - 16384 <= sp < root:
+            raise SystemExit(f"Exception outside the kernel stack: {line!r}")
+        if (arm and (sp % 16 or status & 0x3df != 0x3c5)) or (not arm and status & 0x200):
+            raise SystemExit(f"Incorrect saved state: {line!r}")
+    return offsets
 
 
 def check_memory(log, loader, mib):
@@ -53,7 +105,31 @@ def check_memory(log, loader, mib):
         and value == 0x48414e5a41303031 and other == 0x48414e5a41303032
     ):
         raise SystemExit(f"Inconsistent memory accounting. See {log}")
+    check_sync(log.parent.name, log.parent / "esp/EFI/HANZA/hanza.kernel",
+               image, report, va, alias, root)
     return total
+
+
+def monitor(stream):
+    def receive():
+        while True:
+            reply = json.loads(stream.readline())
+            if "event" not in reply:
+                return reply
+
+    def request(command, **args):
+        payload = {"execute": command, "arguments": args}
+        stream.write(json.dumps(payload).encode() + b"\n")
+        stream.flush()
+        reply = receive()
+        if "return" not in reply:
+            raise SystemExit(f"Monitor {command} failed: {reply}")
+        return reply["return"]
+
+    if "QMP" not in receive():
+        raise SystemExit("Missing QEMU monitor greeting")
+    request("qmp_capabilities")
+    return request
 
 
 def check_physical(channel, log):
@@ -69,19 +145,7 @@ def check_physical(channel, log):
     length = int.from_bytes(kernel[96:104], "little")  # Single ELF64 p_filesz.
     channel.settimeout(5)
     with channel.makefile("rwb") as stream, tempfile.TemporaryDirectory(dir=build) as tmp:
-        def receive():
-            while True:
-                reply = json.loads(stream.readline())
-                if "event" not in reply:
-                    return reply
-
-        def request(command, **args):
-            payload = {"execute": command, "arguments": args}
-            stream.write(json.dumps(payload).encode() + b"\n")
-            stream.flush()
-            reply = receive()
-            if "return" not in reply:
-                raise SystemExit(f"Monitor {command} failed: {reply}")
+        request = monitor(stream)
 
         def read(pa, size):
             dump = Path(tmp) / "physical.bin"
@@ -91,9 +155,6 @@ def check_physical(channel, log):
                 raise SystemExit(f"Short physical read at {pa:#x}")
             return data
 
-        if "QMP" not in receive():
-            raise SystemExit("Missing QEMU monitor greeting")
-        request("qmp_capabilities")
         # No more allocations after the probe returns its two frames.
         observed = [int.from_bytes(read(pa + 0x800, 8), "little") for pa in (first, second)]
         if observed != [value, other]:
@@ -115,7 +176,8 @@ def check_physical(channel, log):
 
     if leaf(va) or leaf(alias):
         raise SystemExit(f"HVMM leaf still present. See {log}")
-    for address in (image, bitmap, root):
+    info = root - 5 * 4096
+    for address in (image, bitmap, root, info, root + 4096):
         entry = leaf(address)
         if not (entry & 1) or entry & 0x0000fffffffff000 != address & ~4095:
             raise SystemExit(f"Lost identity mapping at {address:#x}. See {log}")
@@ -123,11 +185,11 @@ def check_physical(channel, log):
             writable, nx = not (entry & (1 << 7)), bool(entry & (1 << 53))
         else:
             writable, nx = bool(entry & 2), bool(entry & (1 << 63))
-        if writable != (address != image) or nx != (address != image):
+        if writable != (address not in (image, info)) or nx != (address != image):
             raise SystemExit(f"Incorrect write/execute permissions at {address:#x}. See {log}")
     print(f"PASS: QEMU physical {first + 0x800:#x}={observed[0]:#x}, "
           f"{second + 0x800:#x}={observed[1]:#x}, both leaves clear, "
-          "kernel intact, bitmap clear, RX/RW-NX")
+          "kernel intact, bitmap clear, RX/RO-NX/RW-NX")
 
 
 def boot(command, image, log, expected, *, reject=False):
@@ -187,7 +249,8 @@ def main(arch, command):
         if total <= previous:
             raise SystemExit(f"More guest RAM did not increase the free block count. See {log}")
         previous = total
-        print(f"PASS: {target} {mib} MiB, boot, {total} blocks, PMM, HVMM, serial input and shutdown")
+        print(f"PASS: {target} {mib} MiB, boot, {total} blocks, PMM, HVMM, 7 faults, "
+              "breakpoint, registers/stack/flags/masks, serial input and shutdown")
 
     # Keep the real ELF and program headers, truncate the declared segment.
     with tempfile.TemporaryDirectory(dir=build) as work:

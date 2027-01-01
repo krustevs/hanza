@@ -11,11 +11,14 @@
 2. Press **Enter** in the guest to start the kernel. This is the last
    keyboard input handled by UEFI. The loader obtains the final memory
    map and exits Boot Services.
-3. After the PMM and HVMM self-tests, look for `Hanza HVMM ready`
+3. After the PMM, HVMM and breakpoint self-tests, look for `Hanza HVMM ready`
    with a shrinking green bar. The
    [kernel](../kernel/main.c) draws directly into the framebuffer and
    shuts down the guest after eight seconds. It uses PSCI on ARM64
    and the q35 ACPI power register on x86-64. No second key is needed.
+
+To see **HANZA ACCIDENT** safely, use the [separate QEMU images](exceptions.md).
+The normal UTM machines use only the regular disks.
 
 After editing the code, wait for both VMs to show **Stopped**. From the
 repository root, run
@@ -125,9 +128,9 @@ make test-x86_64 FIRMWARE_X86_64="$(brew --prefix qemu)/share/qemu/edk2-x86_64-c
 ```
 
 The terminal targets run without a graphical framebuffer. The kernel
-prints `Hanza kernel entered`, the [PMM report](../README.md#physical-memory-experiment)
-and the [HVMM report](../README.md#hvmm-virtual-memory-experiment). It then
-polls the serial port for **Enter** and powers off. In this mode no key
+prints `Hanza kernel entered`, the [PMM report](../README.md#physical-memory-experiment),
+the [exception checks](exceptions.md) and the
+[HVMM report](../README.md#hvmm-virtual-memory-experiment). It then polls the serial port for **Enter** and powers off. In this mode no key
 is required in the loader.
 
 `make test` runs [synthetic memory tests](../tools/test_memory.c) on
@@ -138,16 +141,21 @@ exhaustion and restoration, and verifies that more RAM yields more blocks
 across the two runs. While the guest waits, the test uses QEMU's monitor to
 read both physical samples, compare the loaded segment with the kernel file,
 check the PMM bitmap and inspect the new tables. It checks RX and RW/NX
-permissions and requires both temporary entries to be clear. The samples
-are still in free blocks because the guest makes no further allocations.
+permissions and verifies that the boot record is read-only and non-executable.
+Both temporary entries must be clear. The samples are still in free blocks
+because the guest makes no further allocations.
 The test sends `x`, checks that the kernel prompt
 stays visible, sends Enter and allows 10 seconds for shutdown. The third
 keeps only the first 120 bytes of `hanza.kernel` on a temporary disk
 copy. The loader must report `Cannot load hanza.kernel` without entering
 the kernel. The test then terminates that temporary QEMU process.
 
+Two more [disposable QEMU boots](../tools/test_accident.py) per architecture
+check a fatal breakpoint without a screen and a fatal read with a virtual
+screen. See the [accident guide](exceptions.md) for the logs and screenshot.
+
 Failures return a nonzero status. See `test-serial-256.log`, `test-serial.log` and
 `test-reject.log` under `build/arm64/` or `build/x86_64/`. Interactive
-runs use `serial.log`. These tests do not check the graphical display.
+runs use `serial.log`. The QEMU screen check does not exercise UTM itself.
 After display, firmware or VM configuration changes, also check the
 affected UTM windows and complete the Enter sequence above.

@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 
 # One MBR EFI System Partition (0xef) from 1 MiB to the end of the disk.
 # The private mtools drive definition is relative to the working directory.
-cp "$app" "$payload/load.efi" "$payload/hanza.kernel" "$work/"
+cp "$app" "$payload/load.efi" "${3:-$payload/hanza.kernel}" "$work/"
 (
     cd "$work"
     export MTOOLSRC="$PWD/mtools.conf"
