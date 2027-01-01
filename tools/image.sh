@@ -4,6 +4,7 @@ set -eu
 app=$1
 image=$2
 name=${app##*/}
+payload=${app%/BOOT/*}/HANZA
 case "$name" in
     BOOTAA64.EFI|BOOTX64.EFI) ;;
     *) echo "Unsupported EFI boot filename: $name" >&2; exit 1 ;;
@@ -13,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 
 # One MBR EFI System Partition (0xef) from 1 MiB to the end of the disk.
 # The private mtools drive definition is relative to the working directory.
-cp "$app" "$work/$name"
+cp "$app" "$payload/load.efi" "$payload/hanza.kernel" "$work/"
 (
     cd "$work"
     export MTOOLSRC="$PWD/mtools.conf"
@@ -21,7 +22,8 @@ cp "$app" "$work/$name"
     truncate -s 67108864 disk.img
     mpartition -I -c -h 64 -s 32 -b 2048 -l 129024 -T 0xef h:
     mformat -F -h 64 -s 32 -H 2048 -v HANZA h:
-    mmd h:/EFI h:/EFI/BOOT
+    mmd h:/EFI h:/EFI/BOOT h:/EFI/HANZA
     mcopy "$name" h:/EFI/BOOT/
+    mcopy load.efi hanza.kernel h:/EFI/HANZA/
 )
 mv "$work/disk.img" "$image"

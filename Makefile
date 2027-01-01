@@ -1,10 +1,13 @@
 CLANG ?= clang
 LLD_LINK ?= lld-link
+LD_LLD ?= ld.lld
 PYTHON ?= python3
 
 ARCHES := arm64 x86_64
-APP_ARM64 := build/arm64/esp/EFI/BOOT/BOOTAA64.EFI
-APP_X86_64 := build/x86_64/esp/EFI/BOOT/BOOTX64.EFI
+APP_arm64 := build/arm64/esp/EFI/BOOT/BOOTAA64.EFI
+APP_x86_64 := build/x86_64/esp/EFI/BOOT/BOOTX64.EFI
+LOADERS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/load.efi)
+KERNELS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/hanza.kernel)
 IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/hanza.img)
 
 # Keep the original QEMU and FIRMWARE overrides for ARM64.
@@ -24,52 +27,94 @@ QEMU_X86_64 ?= qemu-system-x86_64
 EDK2_X86_64 = $(firstword $(wildcard $(addsuffix /edk2-x86_64-code.fd,\
 	$(shell "$(QEMU_X86_64)" -L help))))
 FIRMWARE_X86_64 ?= $(or $(EDK2_X86_64),$(error Set FIRMWARE_X86_64 to the path of edk2-x86_64-code.fd))
-BOOT_x86_64 = "$(QEMU_X86_64)" -machine q35 -accel tcg -cpu max \
+BOOT_x86_64 = "$(QEMU_X86_64)" -machine q35 -accel tcg -cpu max -vga none \
 	-drive if=pflash,unit=0,readonly=on,format=raw,file="$(FIRMWARE_X86_64)"
 
-QEMU_BOOT = $(BOOT_$*) -m 512M -smp 1 -display none -net none \
-	-drive if=virtio,readonly=on,format=raw,file=$<
+QEMU_BOOT = $(BOOT_$*) -m 512M -smp 1 -display none -net none
 
 .PHONY: all $(ARCHES) image run test utm clean \
 	$(foreach action,image run test utm,$(addprefix $(action)-,$(ARCHES)))
 
 all: $(ARCHES)
-arm64: $(APP_ARM64)
-x86_64: $(APP_X86_64)
+$(ARCHES): %: build/%/esp/EFI/HANZA/hanza.kernel
+arm64: $(APP_arm64)
+x86_64: $(APP_x86_64)
 
-build/arm64/boot/main.obj: TARGET_FLAGS := --target=aarch64-windows-msvc
-build/x86_64/boot/main.obj: TARGET_FLAGS := --target=x86_64-windows-msvc -mno-red-zone
-build/%/boot/main.obj: boot/uefi/main.c boot/uefi/efi.h Makefile
-	mkdir -p $(@D)
-	$(CLANG) $(TARGET_FLAGS) -std=c11 -ffreestanding -fno-stack-protector \
-		-Wall -Wextra -O2 -c $< -o $@
+CFLAGS := -Iinclude -std=c11 -ffreestanding -fno-stack-protector -Wall -Wextra -O2
+EFI_arm64 := --target=aarch64-windows-msvc
+MACHINE_arm64 := arm64
+KERNEL_arm64 := --target=aarch64-none-elf -mgeneral-regs-only
+EFI_x86_64 := --target=x86_64-windows-msvc -mno-red-zone
+MACHINE_x86_64 := x64
+KERNEL_x86_64 := --target=x86_64-none-elf -mgeneral-regs-only -mno-red-zone
 
-$(APP_ARM64): MACHINE := arm64
-$(APP_ARM64): build/arm64/boot/main.obj
-$(APP_X86_64): MACHINE := x64
-$(APP_X86_64): build/x86_64/boot/main.obj
-$(APP_ARM64) $(APP_X86_64):
+# The fallback filenames are copies of the corresponding loader, not extra stages.
+$(APP_arm64): build/arm64/esp/EFI/HANZA/load.efi
+$(APP_x86_64): build/x86_64/esp/EFI/HANZA/load.efi
+$(APP_arm64) $(APP_x86_64):
 	mkdir -p $(@D)
-	$(LLD_LINK) /machine:$(MACHINE) /subsystem:efi_application /entry:efi_main \
-		/nodefaultlib /out:$@ $<
+	cp $< $@
+
+LOADER_DEPS := boot/uefi/efi.h boot/uefi/loader.h include/boot.h Makefile
+build/%/boot/main.obj: boot/uefi/main.c $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
+
+build/%/boot/image.obj: boot/uefi/image.c $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
+
+build/%/boot/display.obj: boot/uefi/display.c $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_$*) $(CFLAGS) -c $< -o $@
+
+build/%/boot/enter.obj: boot/uefi/arch/%.S Makefile
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_$*) -c $< -o $@
+
+$(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
+		$(addprefix build/%/boot/,main.obj image.obj display.obj enter.obj)
+	mkdir -p $(@D)
+	$(LLD_LINK) /machine:$(MACHINE_$*) /subsystem:efi_application /entry:efi_main \
+		/nodefaultlib /timestamp:0 /out:$@ $^
+
+KERNEL_DEPS := include/boot.h kernel/platform.h Makefile
+build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/kernel/display.o: kernel/display.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/arm64/kernel/platform.o: kernel/platform/virt.c
+build/x86_64/kernel/platform.o: kernel/platform/q35.c
+build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/platform.o: $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
+
+$(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: \
+		$(addprefix build/%/kernel/,main.o display.o platform.o) kernel/kernel.ld
+	mkdir -p $(@D)
+	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -o $@ $(filter %.o,$^)
 
 image: $(IMAGES)
 image-arm64 image-x86_64: image-%: build/%/hanza.img
 
-build/arm64/hanza.img: $(APP_ARM64) tools/image.sh
-build/x86_64/hanza.img: $(APP_X86_64) tools/image.sh
-$(IMAGES):
-	sh tools/image.sh $< $@
+build/arm64/hanza.img: $(APP_arm64)
+build/x86_64/hanza.img: $(APP_x86_64)
+$(IMAGES): build/%/hanza.img: build/%/esp/EFI/HANZA/hanza.kernel tools/image.sh
+	sh tools/image.sh $(APP_$*) $@
 
 run: run-arm64
 run-arm64 run-x86_64: run-%: build/%/hanza.img
-	$(QEMU_BOOT) \
+	$(QEMU_BOOT) -drive if=virtio,readonly=on,format=raw,file=$< \
 		-chardev stdio,id=console,mux=on,logfile=build/$*/serial.log \
-		-serial chardev:console -mon chardev=console,mode=readline
+		-serial chardev:console -monitor chardev:console
 
 test: test-arm64 test-x86_64
 test-arm64 test-x86_64: test-%: build/%/hanza.img
-	$(PYTHON) tools/test_boot.py $* $(QEMU_BOOT) -serial stdio -monitor none
+	$(PYTHON) tools/test_boot.py $* $(QEMU_BOOT)
 
 utm: $(IMAGES)
 	$(PYTHON) tools/update_utm.py $(ARCHES)

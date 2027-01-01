@@ -1,0 +1,46 @@
+#include <stdint.h>
+#include "platform.h"
+
+// QEMU virt, PL011 UART already configured by ArmVirt.
+#define UART_DR (*(volatile uint32_t *)0x09000000)
+#define UART_FR (*(volatile uint32_t *)0x09000018)
+#define TX_FULL (1u << 5)
+#define RX_EMPTY (1u << 4)
+
+void serial_putc(char c)
+{
+    while (UART_FR & TX_FULL)
+        __asm__ volatile("yield");
+    UART_DR = c;
+}
+
+char serial_getc(void)
+{
+    while (UART_FR & RX_EMPTY)
+        __asm__ volatile("yield");
+    return UART_DR;
+}
+
+static uint64_t ticks(void)
+{
+    uint64_t now;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+    return now;
+}
+
+void wait_second(void)
+{
+    uint64_t frequency;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    uint64_t start = ticks();
+    while (ticks() - start < frequency)
+        __asm__ volatile("yield");
+}
+
+_Noreturn void power_off(void)
+{
+    // PSCI SYSTEM_OFF via the virt hypervisor.
+    __asm__ volatile("mov w0, #8\n movk w0, #0x8400, lsl #16\n hvc #0" ::: "x0", "memory");
+    for (;;)
+        __asm__ volatile("wfi");
+}

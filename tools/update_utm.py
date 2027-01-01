@@ -74,12 +74,17 @@ def prepare(arch, stack):
     uuid, disk = check_vm(arch, image)
 
     # Check the actual ESP at the 1 MiB offset used by image.sh before converting.
-    boot = Path("EFI/BOOT") / filename
-    payload = subprocess.check_output(
-        ["mtype", "-i", f"{image}@@1048576", f"::/{boot}"], timeout=30
-    )
-    if payload != (build / "esp" / boot).read_bytes():
-        raise SystemExit(f"{image} does not contain the expected {filename}.")
+    loader = Path("EFI/HANZA/load.efi")
+    kernel = Path("EFI/HANZA/hanza.kernel")
+    fallback = Path("EFI/BOOT") / filename
+    if (build / "esp" / fallback).read_bytes() != (build / "esp" / loader).read_bytes():
+        raise SystemExit(f"{filename} differs from load.efi.")
+    for path in (fallback, loader, kernel):
+        payload = subprocess.check_output(
+            ["mtype", "-i", f"{image}@@1048576", f"::/{path}"], timeout=30
+        )
+        if payload != (build / "esp" / path).read_bytes():
+            raise SystemExit(f"{image} does not contain the expected {path}.")
 
     work = stack.enter_context(tempfile.TemporaryDirectory(dir=disk.parent))
     new = Path(work) / disk.name

@@ -9,7 +9,16 @@ typedef void *EFI_HANDLE;
 typedef void *EFI_EVENT;
 typedef uint16_t CHAR16;
 
-#define EFI_NOT_READY ((EFI_STATUS)0x8000000000000006ULL)
+#define EFI_ERROR_CODE(n) ((EFI_STATUS)(1ULL << 63) | (n))
+#define EFI_LOAD_ERROR EFI_ERROR_CODE(1)
+#define EFI_INVALID_PARAMETER EFI_ERROR_CODE(2)
+#define EFI_BUFFER_TOO_SMALL EFI_ERROR_CODE(5)
+#define EFI_NOT_READY EFI_ERROR_CODE(6)
+#define EFI_OUT_OF_RESOURCES EFI_ERROR_CODE(9)
+#define EFI_NOT_FOUND EFI_ERROR_CODE(14)
+#define EFI_PAGE_SIZE 4096u
+
+enum { AllocateAnyPages = 0, EfiLoaderCode = 1, EfiLoaderData = 2 };
 
 // The Windows targets use the UEFI calling convention for both the entry
 // point and firmware services, including Microsoft x64 on x86-64.
@@ -18,6 +27,37 @@ typedef uint16_t CHAR16;
 #endif
 
 // Partial UEFI tables. Unused slots preserve the 64-bit layout.
+typedef struct {
+    uint32_t a;
+    uint16_t b, c;
+    uint8_t d[8];
+} EFI_GUID;
+
+typedef struct {
+    uint32_t Revision;
+    EFI_HANDLE ParentHandle;
+    void *SystemTable;
+    EFI_HANDLE DeviceHandle;
+} EFI_LOADED_IMAGE_PROTOCOL;
+
+typedef struct EFI_FILE_PROTOCOL EFI_FILE_PROTOCOL;
+struct EFI_FILE_PROTOCOL {
+    uint64_t Revision;
+    EFI_STATUS (*Open)(EFI_FILE_PROTOCOL *self, EFI_FILE_PROTOCOL **file,
+                       CHAR16 *name, uint64_t mode, uint64_t attributes);
+    EFI_STATUS (*Close)(EFI_FILE_PROTOCOL *self);
+    void *Delete;
+    EFI_STATUS (*Read)(EFI_FILE_PROTOCOL *self, size_t *size, void *buffer);
+    void *Write, *GetPosition;
+    EFI_STATUS (*SetPosition)(EFI_FILE_PROTOCOL *self, uint64_t position);
+};
+
+typedef struct EFI_SIMPLE_FILE_SYSTEM_PROTOCOL EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
+struct EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
+    uint64_t Revision;
+    EFI_STATUS (*OpenVolume)(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *self, EFI_FILE_PROTOCOL **root);
+};
+
 typedef struct {
     uint16_t ScanCode;
     CHAR16 UnicodeChar;
@@ -41,6 +81,25 @@ struct EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 };
 
 typedef struct {
+    uint32_t Version, HorizontalResolution, VerticalResolution, PixelFormat;
+    uint32_t PixelInformation[4];
+    uint32_t PixelsPerScanLine;
+} EFI_GRAPHICS_OUTPUT_MODE_INFORMATION;
+
+typedef struct {
+    uint32_t MaxMode, Mode;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info;
+    size_t SizeOfInfo;
+    uint64_t FrameBufferBase;
+    size_t FrameBufferSize;
+} EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
+
+typedef struct {
+    void *QueryMode, *SetMode, *Blt;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
+} EFI_GRAPHICS_OUTPUT_PROTOCOL;
+
+typedef struct {
     uint64_t Signature;
     uint32_t Revision;
     uint32_t HeaderSize;
@@ -50,23 +109,26 @@ typedef struct {
 
 typedef struct {
     EFI_TABLE_HEADER Hdr;
-    void *RaiseTPLThroughSetTimer[9];
+    void *RaiseTPL, *RestoreTPL;
+    EFI_STATUS (*AllocatePages)(uint32_t type, uint32_t memory_type, size_t count,
+                                uint64_t *address);
+    EFI_STATUS (*FreePages)(uint64_t address, size_t count);
+    EFI_STATUS (*GetMemoryMap)(size_t *size, void *map, size_t *key,
+                               size_t *descriptor_size, uint32_t *version);
+    EFI_STATUS (*AllocatePool)(uint32_t type, size_t size, void **buffer);
+    EFI_STATUS (*FreePool)(void *buffer);
+    void *CreateEvent, *SetTimer;
     EFI_STATUS (*WaitForEvent)(size_t count, EFI_EVENT *events, size_t *index);
-    void *SignalEventThroughStall[19];
+    void *SignalEventThroughReinstallProtocolInterface[6];
+    EFI_STATUS (*HandleProtocol)(EFI_HANDLE handle, EFI_GUID *guid, void **interface);
+    void *ReservedThroughUnloadImage[9];
+    EFI_STATUS (*ExitBootServices)(EFI_HANDLE image, size_t key);
+    void *GetNextMonotonicCount, *Stall;
     EFI_STATUS (*SetWatchdogTimer)(size_t timeout, uint64_t code,
                                    size_t data_size, CHAR16 *data);
+    void *ConnectControllerThroughLocateHandleBuffer[7];
+    EFI_STATUS (*LocateProtocol)(EFI_GUID *guid, void *registration, void **interface);
 } EFI_BOOT_SERVICES;
-
-typedef enum {
-    EfiResetCold, EfiResetWarm, EfiResetShutdown, EfiResetPlatformSpecific
-} EFI_RESET_TYPE;
-
-typedef struct {
-    EFI_TABLE_HEADER Hdr;
-    void *GetTimeThroughGetNextHighMonotonicCount[10];
-    void (*ResetSystem)(EFI_RESET_TYPE type, EFI_STATUS status,
-                        size_t data_size, void *data);
-} EFI_RUNTIME_SERVICES;
 
 typedef struct {
     EFI_TABLE_HEADER Hdr;
@@ -78,23 +140,32 @@ typedef struct {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
     EFI_HANDLE StandardErrorHandle;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
-    EFI_RUNTIME_SERVICES *RuntimeServices;
+    void *RuntimeServices;
     EFI_BOOT_SERVICES *BootServices;
 } EFI_SYSTEM_TABLE;
 
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConIn) == 48, "UEFI ConIn offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "UEFI ConOut offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88, "UEFI RuntimeServices offset");
-_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "UEFI BootServices offset");
-_Static_assert(offsetof(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, WaitForKey) == 16,
-               "UEFI WaitForKey offset");
-_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, OutputString) == 8,
-               "UEFI OutputString offset");
-_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, ClearScreen) == 48,
-               "UEFI ClearScreen offset");
-_Static_assert(offsetof(EFI_BOOT_SERVICES, WaitForEvent) == 96, "UEFI WaitForEvent offset");
-_Static_assert(offsetof(EFI_BOOT_SERVICES, SetWatchdogTimer) == 256,
-               "UEFI SetWatchdogTimer offset");
-_Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 104, "UEFI ResetSystem offset");
+#define CHECK_OFFSET(type, field, offset) \
+    _Static_assert(offsetof(type, field) == offset, #type "." #field " offset")
+CHECK_OFFSET(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle, 24);
+CHECK_OFFSET(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL, OpenVolume, 8);
+CHECK_OFFSET(EFI_FILE_PROTOCOL, Read, 32);
+CHECK_OFFSET(EFI_FILE_PROTOCOL, SetPosition, 56);
+CHECK_OFFSET(EFI_GRAPHICS_OUTPUT_PROTOCOL, Mode, 24);
+CHECK_OFFSET(EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE, FrameBufferBase, 24);
+CHECK_OFFSET(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION, PixelsPerScanLine, 32);
+CHECK_OFFSET(EFI_SYSTEM_TABLE, ConIn, 48);
+CHECK_OFFSET(EFI_SYSTEM_TABLE, ConOut, 64);
+CHECK_OFFSET(EFI_SYSTEM_TABLE, BootServices, 96);
+CHECK_OFFSET(EFI_SIMPLE_TEXT_INPUT_PROTOCOL, WaitForKey, 16);
+CHECK_OFFSET(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, OutputString, 8);
+CHECK_OFFSET(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, ClearScreen, 48);
+CHECK_OFFSET(EFI_BOOT_SERVICES, AllocatePages, 40);
+CHECK_OFFSET(EFI_BOOT_SERVICES, GetMemoryMap, 56);
+CHECK_OFFSET(EFI_BOOT_SERVICES, AllocatePool, 64);
+CHECK_OFFSET(EFI_BOOT_SERVICES, WaitForEvent, 96);
+CHECK_OFFSET(EFI_BOOT_SERVICES, HandleProtocol, 152);
+CHECK_OFFSET(EFI_BOOT_SERVICES, ExitBootServices, 232);
+CHECK_OFFSET(EFI_BOOT_SERVICES, SetWatchdogTimer, 256);
+CHECK_OFFSET(EFI_BOOT_SERVICES, LocateProtocol, 320);
 
 #endif
