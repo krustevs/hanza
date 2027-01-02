@@ -96,9 +96,31 @@ def screen(request, name, segment, offsets):
     width, height = map(int, dimensions.split())
     scale = min(width // (8 * len(MESSAGE)), height // 20)
     left = (width - (6 * len(MESSAGE) - 1) * scale) // 2
-    top = (height - 7 * scale) // 2
     check(header == b"P6" and limit == b"255" and scale, "Invalid screendump")
     expected = bytearray(width * height * 3)
+
+    def square(x, y, side, gray):
+        row = bytes([gray]) * (3 * side)
+        for line in range(y, y + side):
+            index = 3 * (line * width + x)
+            expected[index:index + len(row)] = row
+
+    # Compare against the original optional grid, independent of the packed ELF data.
+    source = Path("local-display/sprite.txt")
+    above = 0
+    if source.is_file():
+        grid = source.read_text(encoding="ascii").splitlines()
+        palette = (0, 0x40, 0xba, 0x75, 0xff)
+        art = min(width // (3 * len(grid[0])), height // (3 * len(grid)))
+        above = len(grid) * art + height // 14
+        x0 = (width - len(grid[0]) * art) // 2
+        y0 = (height - above - 7 * scale) // 2
+        for y, row in enumerate(grid):
+            for x, cell in enumerate(row):
+                if cell != "0":
+                    square(x0 + x * art, y0 + y * art, art, palette[int(cell)])
+
+    top = (height - above - 7 * scale) // 2 + above
     for i, letter in enumerate(MESSAGE):
         pos = offsets["glyphs"] + letter * 7
         rows = segment[pos:pos + 7]
@@ -106,10 +128,8 @@ def screen(request, name, segment, offsets):
         for y, row in enumerate(rows):
             for x in range(5):
                 if row & (16 >> x):
-                    for line in range(top + y * scale, top + (y + 1) * scale):
-                        index = 3 * (line * width + left + (6 * i + x) * scale)
-                        expected[index:index + 3 * scale] = b"\xff" * (3 * scale)
-    check(pixels == expected, "Virtual screen does not match the full kernel message")
+                    square(left + (6 * i + x) * scale, top + y * scale, scale, 255)
+    check(pixels == expected, "Virtual screen does not match the expected kernel display")
 
 
 def boot(command, name, segment, offsets, disk=DISK, reject=None):

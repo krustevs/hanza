@@ -1,8 +1,8 @@
 #include "display.h"
 #ifndef HANZA_APPLE_SMOKE
 #include "platform.h"
-#include "sprite.h"
 #endif
+#include "sprite.h"
 
 // Ready and accident screens, five bits per row.
 static const uint8_t glyphs['z' + 1][7] = {
@@ -90,19 +90,6 @@ static void text(const struct framebuffer *fb, size_t left, size_t top,
     }
 }
 
-#ifdef HANZA_APPLE_SMOKE
-void show_message(const struct framebuffer *fb, const char *message, size_t length)
-{
-    size_t scale = fb->width / (8 * length);
-    if (scale > fb->height / 20)
-        scale = fb->height / 20;
-    size_t width = (6 * length - 1) * scale;
-    // White on RGBx/BGRx, cyan on X2R10G10B10. Never set reserved bits.
-    fill(fb, 0, 0, fb->width, fb->height, 0);
-    text(fb, (fb->width - width) / 2, (fb->height - 7 * scale) / 2,
-         scale, 0x00ffffff, message);
-}
-#else
 static uint32_t pixel(const struct framebuffer *fb, uint32_t rgb)
 {
     return fb->bgr ? rgb : (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16);
@@ -121,9 +108,13 @@ static size_t fit_sprite(size_t width, size_t height)
 static void draw_sprite(const struct framebuffer *fb, size_t left, size_t top,
                         size_t scale, bool accident)
 {
-    static const uint32_t colors[][5] = {
+    static const uint32_t colors[2][5] = {
+#ifdef HANZA_APPLE_SMOKE
+        {0, 0x404040, 0xbababa, 0x757575, 0xffffff},
+#else
         {0, 0x244a3c, 0x35ac92, 0x22b14c, 0xffffff},
         {0, 0x80392f, 0xff633f, 0xffab58, 0xfff2de},
+#endif
     };
     if (!scale || left > fb->width || top > fb->height ||
         scale > fit_sprite(fb->width - left, fb->height - top))
@@ -148,6 +139,19 @@ void show_message(const struct framebuffer *fb, const char *message, size_t leng
     size_t width = (6 * length - 1) * scale;
     size_t left = (fb->width - width) / 2;
     size_t above = 0;
+#ifdef HANZA_APPLE_SMOKE
+    // Use only the low 24 bits common to RGBx, BGRx and X2R10G10B10.
+    fill(fb, 0, 0, fb->width, fb->height, 0);
+#ifdef SPRITE_WIDTH
+    size_t art = fit_sprite(fb->width / 3, fb->height / 3);
+    above = SPRITE_HEIGHT * art + fb->height / 14;
+#endif
+    size_t top = (fb->height - above - 7 * scale) / 2;
+#ifdef SPRITE_WIDTH
+    draw_sprite(fb, (fb->width - SPRITE_WIDTH * art) / 2, top, art, false);
+#endif
+    text(fb, left, top + above, scale, pixel(fb, 0xffffff), message);
+#else
 #ifdef SPRITE_WIDTH
     size_t art = fit_sprite(fb->width / 2, 2 * (size_t)fb->height / 5);
     above = SPRITE_HEIGHT * art + 6 * scale;
@@ -168,8 +172,10 @@ void show_message(const struct framebuffer *fb, const char *message, size_t leng
                  pixel(fb, i < seconds ? 0x34a68d : 0x214638));
         wait_second();
     }
+#endif
 }
 
+#ifndef HANZA_APPLE_SMOKE
 void format_hex(char out[19], uint64_t value)
 {
     size_t n = 2;

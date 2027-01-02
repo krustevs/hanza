@@ -46,12 +46,18 @@ under EDK II on `virt` with no network.
 - The first display run uses the usual ARM64 accelerator (HVF on Apple
   silicon). The second uses TCG with virtualization enabled to exercise
   EL2. The harness sends Enter, compares the kernel segment in guest RAM
-  and every pixel of the message, then checks the masked halt loop twice.
+  and every pixel of the screen, including any local artwork, then checks
+  the masked halt loop twice.
   See `display-efi.png`, `display-kernel.png` and the corresponding
   `el2-*.png` files in `build/apple-silicon/`.
 - Two further boots must fail before handoff, one without GOP and one with
   a modified kernel on a temporary copy. QMP closes these disposable guests.
   The results cover only the tested EFI environments.
+
+The [optional local grid](utm.md#optional-local-artwork) appears above the
+message at integer scale on black, without animation or a countdown.
+Without `local-display/sprite.txt` the message stays centered. Keep local
+kernels, images and captures containing private artwork out of Git.
 
 ## What the screens mean
 
@@ -104,12 +110,14 @@ An unsupported post-exit state or fault stops without a success message.
 - [GOP](https://uefi.org/specs/UEFI/2.11/12_Protocols_Console_Support.html)
   must expose a linear, writable buffer of at most 64 MiB, at least
   320 × 200, with a valid stride and extent. Accept RGBx/BGRx or the exact
-  X2R10G10B10 bit mask. The same 32-bit ink appears white or cyan.
+  X2R10G10B10 bit mask. The boot record does not distinguish BGRx from
+  the 10-bit layout. Drawing uses only the low 24 bits to keep reserved
+  bits clear. Grays and white on RGBx/BGRx can look cyan on X2R10G10B10.
   Blt-only output, unknown masks and Device mappings fail. The actual
   U-Boot descriptors, pixel layout and display persistence remain unknown.
 - The [private boot record](../include/boot.h) retains its layout. This
   optional entry links only the early kernel and shared drawing code.
-  PMM, HVMM, exception probes, IRQ tests, artwork and the countdown remain
+  PMM, HVMM, exception probes, IRQ tests and the countdown remain
   on the [reference targets](../README.md). No GIC, PL011, PSCI, AIC,
   timer, USB, GPU, PCIe, NVMe, poweroff or restart driver runs in this kernel.
 

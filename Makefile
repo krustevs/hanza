@@ -168,9 +168,9 @@ $(APPLE)/kernel/apple.o: kernel/platform/apple.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_arm64) $(CFLAGS) -Ikernel -fpie -c $< -o $@
 
-$(APPLE)/kernel/display.o: kernel/display.c $(KERNEL_DEPS)
+$(APPLE)/kernel/display.o: kernel/display.c $(KERNEL_DEPS) build/sprite.h
 	mkdir -p $(@D)
-	$(CLANG) $(KERNEL_arm64) $(CFLAGS) -DHANZA_APPLE_SMOKE -fpie -c $< -o $@
+	$(CLANG) $(KERNEL_arm64) $(CFLAGS) -Ibuild -DHANZA_APPLE_SMOKE -fpie -c $< -o $@
 
 $(APPLE_KERNEL): $(APPLE)/kernel/apple.o $(APPLE)/kernel/display.o kernel/kernel.ld
 	mkdir -p $(@D)
