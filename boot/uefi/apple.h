@@ -2,6 +2,7 @@
 #define HANZA_APPLE_PREFLIGHT_H
 
 #include "memory_map.h"
+#include "fdt.h"
 
 // Hanza keeps the current translation regime. Support the UEFI 4 KiB
 // TTBR0 subset only, including the EL2 host (E2H) register layout.
@@ -34,7 +35,17 @@ static inline bool smoke_rgb10(const uint32_t mask[4])
            mask[2] == 0x000003ff && mask[3] == 0xc0000000;
 }
 
+struct cpu_state {
+    unsigned el, granule;
+    bool mmu, ok;
+};
+
+struct cpu_state smoke_cpu_state(void);
 unsigned smoke_level(void);
+bool smoke_readable(const struct efi_memory_map *map, unsigned el, const void *p, size_t size, bool protocol);
+bool smoke_ram(const struct efi_memory_map *map, uintptr_t start, size_t bytes, bool protocol);
+bool smoke_layout(const struct tree *t, const struct framebuffer *fb);
+bool smoke_bounds(const struct framebuffer *fb);
 bool smoke_map(const struct efi_memory_map *map, const struct boot_info *info);
 bool smoke_mappings(const struct boot_info *info, unsigned el);
 void smoke_vectors(void);

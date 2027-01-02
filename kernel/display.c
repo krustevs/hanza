@@ -140,7 +140,7 @@ void show_message(const struct framebuffer *fb, const char *message, size_t leng
     size_t left = (fb->width - width) / 2;
     size_t above = 0;
 #ifdef HANZA_APPLE_SMOKE
-    // Use only the low 24 bits common to RGBx, BGRx and X2R10G10B10.
+    // The Apple preflight accepts only RGBx and BGRx.
     fill(fb, 0, 0, fb->width, fb->height, 0);
 #ifdef SPRITE_WIDTH
     size_t art = fit_sprite(fb->width / 3, fb->height / 3);

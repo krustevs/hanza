@@ -14,10 +14,27 @@
 #error Unsupported UEFI target
 #endif
 
+#define DATA_PAGES (1 + STACK_PAGES + POOL_PAGES)
+
 struct kernel_image {
+#ifdef HANZA_APPLE_SMOKE
+    uint8_t ident[7];
+    uint16_t machine;
+    bool header_read;
+#endif
     uint64_t base;
     size_t pages;
     uintptr_t entry;
+};
+
+struct loader_state {
+    struct kernel_image kernel;
+    struct boot_info *info;
+#ifdef HANZA_APPLE_SMOKE
+    EFI_SYSTEM_TABLE *system;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
+    unsigned el;
+#endif
 };
 
 // Loader allocations must be usable as pointers under the inherited mappings.
@@ -28,7 +45,8 @@ static inline bool valid_pages(uint64_t base, size_t pages)
 }
 
 EFI_STATUS prepare_display(EFI_SYSTEM_TABLE *system, struct framebuffer *display);
-EFI_STATUS load_kernel(EFI_BOOT_SERVICES *boot, EFI_HANDLE image, struct kernel_image *kernel);
+EFI_STATUS prepare_image(EFI_BOOT_SERVICES *boot, EFI_HANDLE image, struct loader_state *p);
+EFI_STATUS release_image(EFI_BOOT_SERVICES *boot, struct loader_state *p, EFI_STATUS status);
 _Noreturn void enter_kernel(const struct boot_info *info, uintptr_t stack_top,
                             uintptr_t entry, uintptr_t begin, uintptr_t end);
 

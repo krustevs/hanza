@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "apple.h"
+#include "test_tree.h"
 
 static void cpu(void)
 {
@@ -98,10 +99,88 @@ static void reservations(void)
     assert(!smoke_map(&map, &info));
 }
 
+static void trees(void)
+{
+    struct fixture f;
+    struct tree t;
+    struct framebuffer fb = {(void *)0x46200000, 0x300000, 800, 600, 800, 1};
+    fixture(&f, (uintptr_t)fb.pixels, 1);
+    assert(f.pos <= sizeof(f.data));
+    assert(parse_fdt(f.data, f.pos, &t) == FDT_OK && t.count == 4);
+    assert(t.ranges[2].kind == RESERVED && t.ranges[2].base == (uintptr_t)fb.pixels);
+    assert(!smoke_layout(&t, &fb));
+    fixture(&f, (uintptr_t)fb.pixels, 0);
+    for (size_t n = 0; n < f.pos; n++)
+        assert(parse_fdt(f.data, n, &t) == FDT_INVALID);
+    assert(parse_fdt(f.data, f.pos, &t) == FDT_OK);
+    assert(t.count == 3 && smoke_layout(&t, &fb));
+    t.virt = false;
+    assert(!smoke_layout(&t, &fb));
+    t.virt = true;
+    t.ranges[0].bytes--;
+    assert(!smoke_layout(&t, &fb));
+    t.ranges[0].bytes++;
+    t.ranges[t.count++] = (struct region){RESERVED, 0x46201000, 4096};
+    assert(!smoke_layout(&t, &fb));
+    t.count--;
+    fb.bgr = 2;
+    assert(!smoke_layout(&t, &fb));
+    fb.bgr = 1;
+    fb.stride++;
+    assert(smoke_bounds(&fb) && !smoke_layout(&t, &fb));
+    fb.stride--;
+    fb.height = fb.stride = UINT32_MAX;
+    assert(!smoke_bounds(&fb));
+    fb.height = 600;
+    fb.stride = 800;
+    fb.pixels = (void *)(UINTPTR_MAX - 3);
+    assert(!smoke_bounds(&fb));
+    fb.pixels = (void *)0x46200000;
+    put32(f.data + f.stride, 3328);
+    assert(parse_fdt(f.data, f.pos, &t) == FDT_OK && !smoke_layout(&t, &fb));
+
+    const size_t fields[] = {0, 4, 8, 12, 16, 20, 24, 32, 36, 40, 48, 56, 72,
+        f.first_property, f.first_property + 4, f.first_property + 8,
+        f.first_property + 12, f.frame, f.frame + 8, f.strings - 4, f.strings - 8};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+        fixture(&f, (uintptr_t)fb.pixels, 0);
+        put32(f.data + fields[i], UINT32_MAX);
+        assert(parse_fdt(f.data, f.pos, &t) != FDT_OK || !smoke_layout(&t, &fb));
+    }
+    fixture(&f, (uintptr_t)fb.pixels, 0);
+    f.data[f.pos - 1] = 'x';
+    assert(parse_fdt(f.data, f.pos, &t) == FDT_INVALID);
+    // Exercise token boundaries, padding, lengths and string offsets under sanitizers.
+    for (size_t i = 0; i < f.pos; i++) {
+        fixture(&f, (uintptr_t)fb.pixels, 0);
+        f.data[i] ^= 0xff;
+        if (parse_fdt(f.data, f.pos, &t) == FDT_OK)
+            (void)smoke_layout(&t, &fb);
+    }
+}
+
+static void metadata(void)
+{
+    struct descriptor d = {.physical = 0x4000, .pages = 2, .type = EfiBootServicesData};
+    struct efi_memory_map map = {&d, sizeof(d), sizeof(d), 1};
+    assert(smoke_ram(&map, 0x4000, 8192, false));
+    assert(!smoke_ram(&map, 0x4000, 8193, false));
+    assert(!smoke_ram(&map, 0x3ff8, 40, false));
+    assert(!smoke_ram(&map, UINTPTR_MAX - 7, 40, false));
+    d.attributes = EFI_MEMORY_RP;
+    assert(!smoke_ram(&map, 0x4000, 40, false));
+    d.attributes = 0;
+    for (d.type = 0; d.type <= 16; d.type++)
+        assert(smoke_ram(&map, 0x4000, 40, false) ==
+               (d.type == 2 || d.type == 4 || d.type == 6 || d.type == 9));
+}
+
 int main(void)
 {
     cpu();
     display();
     reservations();
-    puts("PASS: EL, MMU, granule, AT, framebuffer bounds, masks and EFI reservations");
+    trees();
+    metadata();
+    puts("PASS: EL, MMU, granule, AT, framebuffer bounds, masks, EFI reservations and bounded DTB");
 }

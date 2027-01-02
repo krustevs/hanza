@@ -18,6 +18,7 @@ typedef uint16_t CHAR16;
 #define EFI_NOT_READY EFI_ERROR_CODE(6)
 #define EFI_OUT_OF_RESOURCES EFI_ERROR_CODE(9)
 #define EFI_NOT_FOUND EFI_ERROR_CODE(14)
+#define EFI_ABORTED EFI_ERROR_CODE(21)
 
 enum { AllocateAnyPages = 0 };
 
@@ -33,6 +34,14 @@ typedef struct {
     uint16_t b, c;
     uint8_t d[8];
 } EFI_GUID;
+
+typedef struct {
+    EFI_GUID VendorGuid;
+    void *VendorTable;
+} EFI_CONFIGURATION_TABLE;
+
+#define FDT_GUID {0xb1b621d5, 0xf19c, 0x41a5, {0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0}}
+#define GOP_GUID {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}}
 
 typedef struct {
     uint32_t Revision;
@@ -122,12 +131,21 @@ typedef struct {
     EFI_STATUS (*WaitForEvent)(size_t count, EFI_EVENT *events, size_t *index);
     void *SignalEventThroughReinstallProtocolInterface[6];
     EFI_STATUS (*HandleProtocol)(EFI_HANDLE handle, EFI_GUID *guid, void **interface);
-    void *ReservedThroughUnloadImage[9];
+    void *ReservedThroughInstallConfigurationTable[5];
+    EFI_STATUS (*LoadImage)(uint8_t policy, EFI_HANDLE parent, void *path, void *source,
+                            size_t bytes, EFI_HANDLE *image);
+    EFI_STATUS (*StartImage)(EFI_HANDLE image, size_t *size, CHAR16 **data);
+    void *Exit, *UnloadImage;
     EFI_STATUS (*ExitBootServices)(EFI_HANDLE image, size_t key);
     void *GetNextMonotonicCount, *Stall;
     EFI_STATUS (*SetWatchdogTimer)(size_t timeout, uint64_t code,
                                    size_t data_size, CHAR16 *data);
-    void *ConnectControllerThroughLocateHandleBuffer[7];
+    void *ConnectController, *DisconnectController;
+    EFI_STATUS (*OpenProtocol)(EFI_HANDLE handle, EFI_GUID *guid, void **interface,
+                               EFI_HANDLE agent, EFI_HANDLE controller, uint32_t attributes);
+    EFI_STATUS (*CloseProtocol)(EFI_HANDLE handle, EFI_GUID *guid, EFI_HANDLE agent,
+                                EFI_HANDLE controller);
+    void *OpenProtocolInformation, *ProtocolsPerHandle, *LocateHandleBuffer;
     EFI_STATUS (*LocateProtocol)(EFI_GUID *guid, void *registration, void **interface);
     void *InstallMultipleProtocolInterfaces, *UninstallMultipleProtocolInterfaces;
     EFI_STATUS (*CalculateCrc32)(void *data, size_t size, uint32_t *crc);
@@ -145,6 +163,8 @@ typedef struct {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
     void *RuntimeServices;
     EFI_BOOT_SERVICES *BootServices;
+    size_t NumberOfTableEntries;
+    EFI_CONFIGURATION_TABLE *ConfigurationTable;
 } EFI_SYSTEM_TABLE;
 
 #define CHECK_OFFSET(type, field, offset) \
@@ -167,7 +187,12 @@ CHECK_OFFSET(EFI_BOOT_SERVICES, GetMemoryMap, 56);
 CHECK_OFFSET(EFI_BOOT_SERVICES, AllocatePool, 64);
 CHECK_OFFSET(EFI_BOOT_SERVICES, WaitForEvent, 96);
 CHECK_OFFSET(EFI_BOOT_SERVICES, HandleProtocol, 152);
+CHECK_OFFSET(EFI_SYSTEM_TABLE, ConfigurationTable, 112);
+CHECK_OFFSET(EFI_BOOT_SERVICES, LoadImage, 200);
+CHECK_OFFSET(EFI_BOOT_SERVICES, StartImage, 208);
 CHECK_OFFSET(EFI_BOOT_SERVICES, ExitBootServices, 232);
+CHECK_OFFSET(EFI_BOOT_SERVICES, OpenProtocol, 280);
+CHECK_OFFSET(EFI_BOOT_SERVICES, CloseProtocol, 288);
 CHECK_OFFSET(EFI_BOOT_SERVICES, SetWatchdogTimer, 256);
 CHECK_OFFSET(EFI_BOOT_SERVICES, LocateProtocol, 320);
 CHECK_OFFSET(EFI_BOOT_SERVICES, CalculateCrc32, 344);

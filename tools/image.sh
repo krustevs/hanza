@@ -15,6 +15,9 @@ trap 'rm -rf "$work"' EXIT
 # One MBR EFI System Partition (0xef) from 1 MiB to the end of the disk.
 # The private mtools drive definition is relative to the working directory.
 cp "$app" "$payload/load.efi" "${3:-$payload/hanza.kernel}" "$work/"
+if test -n "${4:-}"; then
+    cp "$4" "$work/diagnose.efi"
+fi
 (
     cd "$work"
     export MTOOLSRC="$PWD/mtools.conf"
@@ -25,5 +28,8 @@ cp "$app" "$payload/load.efi" "${3:-$payload/hanza.kernel}" "$work/"
     mmd h:/EFI h:/EFI/BOOT h:/EFI/HANZA
     mcopy "$name" h:/EFI/BOOT/
     mcopy load.efi hanza.kernel h:/EFI/HANZA/
+    if test -n "${4:-}"; then
+        mcopy diagnose.efi h:/EFI/HANZA/
+    fi
 )
 mv "$work/disk.img" "$image"

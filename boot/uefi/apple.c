@@ -2,15 +2,23 @@
 
 #define READ(reg) ({ uint64_t v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 
-unsigned smoke_level(void)
+struct cpu_state smoke_cpu_state(void)
 {
     unsigned el = READ(CurrentEL) >> 2;
     if (el != 1 && el != 2)
-        return 0;
+        return (struct cpu_state){.el = el};
     bool e2h = el == 2 && (READ(hcr_el2) & (1ULL << 34));
     uint64_t tcr = el == 1 ? READ(tcr_el1) : READ(tcr_el2);
     uint64_t sctlr = el == 1 ? READ(sctlr_el1) : READ(sctlr_el2);
-    return smoke_cpu(el, READ(SPSel), sctlr, tcr, e2h, READ(id_aa64mmfr0_el1)) ? el : 0;
+    static const unsigned granules[] = {4, 64, 16, 0};
+    return (struct cpu_state){el, granules[(tcr >> 14) & 3], sctlr & 1,
+        smoke_cpu(el, READ(SPSel), sctlr, tcr, e2h, READ(id_aa64mmfr0_el1))};
+}
+
+unsigned smoke_level(void)
+{
+    struct cpu_state cpu = smoke_cpu_state();
+    return cpu.ok ? cpu.el : 0;
 }
 
 static uint64_t translate(unsigned el, uintptr_t page, bool write)
@@ -30,7 +38,7 @@ static uint64_t translate(unsigned el, uintptr_t page, bool write)
     return READ(par_el1);
 }
 
-enum purpose { CODE, STACK, VIDEO };
+enum purpose { CODE, STACK, VIDEO, METADATA };
 
 static bool mapped(unsigned el, uintptr_t start, size_t bytes, enum purpose use)
 {
@@ -38,12 +46,17 @@ static bool mapped(unsigned el, uintptr_t start, size_t bytes, enum purpose use)
         return false;
     bool wxn = (el == 1 ? READ(sctlr_el1) : READ(sctlr_el2)) & (1u << 19);
     for (uintptr_t a = start - start % EFI_PAGE_SIZE; a < start + bytes; a += EFI_PAGE_SIZE) {
-        if (!smoke_translation(a, translate(el, a, use != CODE), use == VIDEO))
+        if (!smoke_translation(a, translate(el, a, use == STACK || use == VIDEO), use == VIDEO))
             return false;
         if (use == CODE && wxn && !(translate(el, a, true) & 1))
             return false; // Writable implies execute-never in this regime.
     }
     return true;
+}
+
+bool smoke_readable(const struct efi_memory_map *map, unsigned el, const void *p, size_t size, bool protocol)
+{
+    return el && smoke_ram(map, (uintptr_t)p, size, protocol) && mapped(el, (uintptr_t)p, size, METADATA);
 }
 
 bool smoke_mappings(const struct boot_info *info, unsigned el)

@@ -10,7 +10,8 @@ APPLE_KERNEL := $(APPLE)/esp/EFI/HANZA/hanza.kernel
 APP_arm64 := build/arm64/esp/EFI/BOOT/BOOTAA64.EFI
 APP_x86_64 := build/x86_64/esp/EFI/BOOT/BOOTX64.EFI
 LOADERS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/load.efi)
-LOADERS += $(APPLE)/esp/EFI/HANZA/load.efi
+SMOKE := $(APPLE)/esp/EFI/HANZA/load.efi
+DIAG := $(APPLE)/esp/EFI/HANZA/diagnose.efi
 ACCIDENTS := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.kernel)
 ACCIDENT_IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.img)
 KERNELS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/hanza.kernel)
@@ -56,10 +57,10 @@ KERNEL_x86_64 := --target=x86_64-none-elf -mgeneral-regs-only -mno-red-zone
 EFI_apple-silicon := $(EFI_arm64) -mgeneral-regs-only -DHANZA_APPLE_SMOKE
 MACHINE_apple-silicon := arm64
 
-# The fallback filenames are copies of the corresponding loader, not extra stages.
+# Use the diagnostic as the Apple fallback. Reference guests start their loaders.
 $(APP_arm64): build/arm64/esp/EFI/HANZA/load.efi
 $(APP_x86_64): build/x86_64/esp/EFI/HANZA/load.efi
-$(APP_apple-silicon): $(APPLE)/esp/EFI/HANZA/load.efi
+$(APP_apple-silicon): $(DIAG)
 $(APP_arm64) $(APP_x86_64) $(APP_apple-silicon):
 	mkdir -p $(@D)
 	cp $< $@
@@ -162,7 +163,7 @@ $(KERNELS) $(ACCIDENTS):
 
 # Standalone EFI payload. Never part of the reference disks or UTM updates.
 .PHONY: apple-silicon test-apple-silicon
-apple-silicon: $(APP_apple-silicon) $(APPLE_KERNEL)
+apple-silicon: $(APP_apple-silicon) $(SMOKE) $(APPLE_KERNEL)
 
 $(APPLE)/kernel/apple.o: kernel/platform/apple.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
@@ -181,25 +182,41 @@ $(APPLE)/boot/enter.obj: boot/uefi/arch/arm64.S Makefile
 	mkdir -p $(@D)
 	$(CLANG) $(EFI_apple-silicon) -c $< -o $@
 
-$(APPLE)/boot/main.obj $(APPLE)/boot/display.obj $(APPLE)/boot/memory_map.obj: boot/uefi/apple.h
-$(APPLE)/esp/EFI/HANZA/load.efi: $(APPLE)/boot/apple.obj
-$(APPLE)/boot/apple.obj: boot/uefi/apple.c boot/uefi/apple.h $(LOADER_DEPS)
+APPLE_HEADERS := boot/uefi/apple.h boot/uefi/preflight.h boot/uefi/fdt.h
+APPLE_SHARED := $(addprefix $(APPLE)/boot/,image.obj memory_map.obj apple.obj fdt.obj \
+		layout.obj preflight.obj report.obj)
+$(APPLE)/boot/main.obj $(APPLE)/boot/memory_map.obj: $(APPLE_HEADERS)
+$(APPLE)/boot/%.obj: boot/uefi/%.c $(APPLE_HEADERS) $(LOADER_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(EFI_apple-silicon) $(CFLAGS) -c $< -o $@
+
+$(DIAG): $(APPLE)/boot/diagnose.obj $(APPLE_SHARED)
+$(SMOKE): $(APPLE)/boot/main.obj $(APPLE)/boot/enter.obj $(APPLE_SHARED)
+$(DIAG) $(SMOKE):
+	mkdir -p $(@D)
+	$(LLD_LINK) /machine:arm64 /subsystem:efi_application /entry:efi_main \
+		/nodefaultlib /timestamp:0 /map:$(APPLE)/$(@F).map /out:$@ $^
 
 # Pair the loader with this exact PT_LOAD, including the ELF entry offset.
 $(APPLE)/boot/image.obj: $(APPLE_KERNEL)
 $(APPLE)/boot/image.obj: EFI_apple-silicon += -DSMOKE_CRC=$$($(PYTHON) -c \
 	'import sys,zlib; k=open(sys.argv[1],"rb").read(); size=int.from_bytes(k[96:104],"little"); print(hex(zlib.crc32(k[:size])))' $(APPLE_KERNEL))
 
-$(APPLE)/hanza.img: $(APP_apple-silicon) $(APPLE_KERNEL) tools/image.sh
-	sh tools/image.sh $< $@
+$(APPLE)/hanza.img: $(APP_apple-silicon) $(SMOKE) $(APPLE_KERNEL) tools/image.sh
+	sh tools/image.sh $< $@ $(APPLE_KERNEL) $(DIAG)
 
-$(APPLE)/test-guards: tools/test_apple.c boot/uefi/apple.h boot/uefi/memory_map.c $(LOADER_DEPS)
+$(APPLE)/parent.efi: tools/apple_parent.c tools/test_tree.h $(LOADER_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(EFI_arm64) $(CFLAGS) -Iboot/uefi -c $< -o $(APPLE)/parent.obj
+	$(LLD_LINK) /machine:arm64 /subsystem:efi_application /entry:efi_main \
+		/nodefaultlib /timestamp:0 /out:$@ $(APPLE)/parent.obj
+
+$(APPLE)/test-guards: tools/test_apple.c tools/test_tree.h $(APPLE_HEADERS) boot/uefi/memory_map.c \
+		boot/uefi/fdt.c boot/uefi/layout.c $(LOADER_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) -std=c11 -O2 -Wall -Wextra -DHANZA_APPLE_SMOKE -Iinclude -Iboot/uefi $(filter %.c,$^) -o $@
 
-test-apple-silicon: apple-silicon $(APPLE)/hanza.img $(APPLE)/test-guards
+test-apple-silicon: apple-silicon $(APPLE)/hanza.img $(APPLE)/test-guards $(APPLE)/parent.efi
 	$(APPLE)/test-guards
 	$(PYTHON) -B tools/test_apple.py $(BOOT_arm64) -smp 1 -display none -net none
 

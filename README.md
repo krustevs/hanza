@@ -22,9 +22,10 @@ eight times. The kernel checks each return and stops the timer.
 ## Apple silicon boot experiment
 
 Run `make apple-silicon` for a separate ARM64 EFI directory or
-`make test-apple-silicon` for host checks and QEMU. The [M3 handoff
-experiment](docs/apple-silicon.md) stops after displaying a kernel message.
-Physical boot is unverified. [ADR-0004](docs/adr/0004-apple-silicon-boot.md)
+`make test-apple-silicon` for host checks and QEMU. The [M3 experiment](docs/apple-silicon.md)
+defaults to `diagnose.efi`, which returns to firmware even on PASS.
+Only the virtual smoke profile can reach the kernel through `load.efi`.
+Physical boot remains NO-GO. [ADR-0004](docs/adr/0004-apple-silicon-boot.md)
 requires a future native Hanza loader taking control directly from iBoot.
 The remaining sections describe the two QEMU reference builds.
 

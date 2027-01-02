@@ -5,7 +5,24 @@
 #include "boot.h"
 
 #define EFI_PAGE_SIZE 4096u
-enum { EfiReservedMemoryType = 0, EfiLoaderCode = 1, EfiLoaderData = 2, EfiConventionalMemory = 7 };
+enum { EfiReservedMemoryType = 0, EfiLoaderCode = 1, EfiLoaderData = 2,
+       EfiBootServicesCode = 3, EfiBootServicesData = 4, EfiRuntimeServicesData = 6,
+       EfiConventionalMemory = 7, EfiACPIReclaimMemory = 9 };
+
+// Version 1 prefix. GetMemoryMap may return a larger stride.
+struct descriptor {
+    uint32_t type, padding;
+    uint64_t physical, virtual_address, pages, attributes;
+};
+_Static_assert(sizeof(struct descriptor) == 40, "UEFI descriptor prefix");
+
+#define EFI_MEMORY_NV      0x8000ULL
+#define EFI_MEMORY_SP      0x40000ULL
+#define EFI_MEMORY_RUNTIME (1ULL << 63)
+#define EFI_MEMORY_WP      0x1000ULL
+#define EFI_MEMORY_RP      0x2000ULL
+#define EFI_MEMORY_XP      0x4000ULL
+#define EFI_MEMORY_RO      0x20000ULL
 
 struct efi_memory_map {
     const void *data;

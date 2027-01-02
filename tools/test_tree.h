@@ -1,0 +1,125 @@
+#ifndef HANZA_TEST_TREE_H
+#define HANZA_TEST_TREE_H
+
+// Synthetic virt ramfb description for the disposable EDK II guest and host tests.
+#include <stdint.h>
+#include <stddef.h>
+
+struct fixture {
+    uint8_t data[1024];
+    size_t pos, first_property, stride, frame, strings;
+};
+
+static void put32(uint8_t *p, uint32_t n)
+{
+    for (unsigned i = 0; i < 4; i++)
+        p[i] = n >> (24 - 8 * i);
+}
+
+static void emit(struct fixture *f, uint32_t n)
+{
+    put32(f->data + f->pos, n);
+    f->pos += 4;
+}
+
+static void literal(struct fixture *f, const char *s)
+{
+    do {
+        f->data[f->pos++] = *s;
+    } while (*s++);
+    while (f->pos % 4)
+        f->data[f->pos++] = 0;
+}
+
+static void begin(struct fixture *f, const char *s)
+{
+    emit(f, 1);
+    literal(f, s);
+}
+
+static void prop(struct fixture *f, unsigned offset, unsigned n)
+{
+    emit(f, 3);
+    emit(f, n);
+    emit(f, offset);
+}
+
+static void scalar(struct fixture *f, unsigned offset, unsigned n)
+{
+    prop(f, offset, 4);
+    emit(f, n);
+}
+
+static void fixture(struct fixture *f, uint64_t base, int extra)
+{
+    static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0width\0height\0stride\0format\0ranges";
+    f->pos = 40;
+    emit(f, base >> 32);
+    emit(f, base);
+    emit(f, 0);
+    emit(f, 0x300000);
+    for (unsigned i = 0; i < 4; i++)
+        emit(f, 0);
+    begin(f, "");
+    f->first_property = f->pos;
+    scalar(f, 0, 2);
+    scalar(f, 15, 2);
+    prop(f, 27, sizeof("linux,dummy-virt"));
+    literal(f, "linux,dummy-virt");
+    begin(f, "memory@40000000");
+    prop(f, 38, 16);
+    emit(f, 0);
+    emit(f, 0x40000000);
+    emit(f, 0);
+    emit(f, 0x20000000);
+    emit(f, 2);
+    if (extra) {
+        begin(f, "reserved-memory");
+        scalar(f, 0, 2);
+        scalar(f, 15, 2);
+        prop(f, 69, 0);
+        begin(f, "display");
+        prop(f, 38, 16);
+        emit(f, base >> 32);
+        emit(f, base);
+        emit(f, 0);
+        emit(f, 0x300000);
+        emit(f, 2);
+        emit(f, 2);
+    }
+    begin(f, "chosen");
+    begin(f, "framebuffer");
+    prop(f, 27, sizeof("simple-framebuffer"));
+    literal(f, "simple-framebuffer");
+    prop(f, 38, 16);
+    f->frame = f->pos;
+    emit(f, base >> 32);
+    emit(f, base);
+    emit(f, 0);
+    emit(f, 0x300000);
+    scalar(f, 42, 800);
+    scalar(f, 48, 600);
+    scalar(f, 55, 3200);
+    f->stride = f->pos - 4;
+    prop(f, 62, sizeof("x8r8g8b8"));
+    literal(f, "x8r8g8b8");
+    emit(f, 2);
+    emit(f, 2);
+    emit(f, 2);
+    emit(f, 9);
+    f->strings = f->pos;
+    for (size_t i = 0; i < sizeof(names); i++)
+        f->data[f->pos++] = names[i];
+    put32(f->data, 0xd00dfeed);
+    put32(f->data + 4, f->pos);
+    put32(f->data + 8, 72);
+    put32(f->data + 12, f->strings);
+    put32(f->data + 16, 40);
+    put32(f->data + 20, 17);
+    put32(f->data + 24, 16);
+    put32(f->data + 28, 0);
+    put32(f->data + 32, sizeof(names));
+    put32(f->data + 36, f->strings - 72);
+}
+
+#endif

@@ -3,20 +3,6 @@
 #include "apple.h"
 #endif
 
-// Version 1 prefix. GetMemoryMap may return a larger stride.
-struct descriptor {
-    uint32_t type, padding;
-    uint64_t physical, virtual_address, pages, attributes;
-};
-_Static_assert(sizeof(struct descriptor) == 40, "UEFI descriptor prefix");
-
-#define EFI_MEMORY_NV      0x8000ULL
-#define EFI_MEMORY_SP      0x40000ULL
-#define EFI_MEMORY_RUNTIME (1ULL << 63)
-#define EFI_MEMORY_RP      0x2000ULL
-#define EFI_MEMORY_XP      0x4000ULL
-#define EFI_MEMORY_RO      0x20000ULL
-
 bool translate_map(const struct efi_memory_map *map, struct memory_range *ranges,
                    size_t capacity, const struct framebuffer *display, size_t *blocks)
 {
@@ -100,16 +86,34 @@ bool smoke_map(const struct efi_memory_map *map, const struct boot_info *info)
             return false;
         if (d.physical < (uintptr_t)info + EFI_PAGE_SIZE + info->stack_bytes &&
             (uintptr_t)info < end &&
-            (d.type != EfiLoaderData || (d.attributes & (unsafe | EFI_MEMORY_RO))))
+            (d.type != EfiLoaderData || (d.attributes & (unsafe | EFI_MEMORY_RO | EFI_MEMORY_WP))))
             return false;
         uint64_t first = d.physical > fb ? d.physical : fb;
         uint64_t last = end < fb + info->display.bytes ? end : fb + info->display.bytes;
         if (first < last) {
-            if (d.type != EfiReservedMemoryType || (d.attributes & (unsafe | EFI_MEMORY_RO)))
+            if (d.type != EfiReservedMemoryType || (d.attributes & (unsafe | EFI_MEMORY_RO | EFI_MEMORY_WP)))
                 return false;
             covered += last - first;
         }
     }
     return covered && covered == info->display.bytes;
+}
+
+// A validated, disjoint map is a prerequisite. Never follow a table pointer
+// into a hole, reserved memory, device space, free pages or read-protected RAM.
+bool smoke_ram(const struct efi_memory_map *map, uintptr_t start, size_t bytes, bool protocol)
+{
+    if (!start || !bytes || bytes > UINTPTR_MAX - start)
+        return false;
+    for (size_t i = 0; i < map->size; i += map->stride) {
+        struct descriptor d;
+        __builtin_memcpy(&d, (const uint8_t *)map->data + i, sizeof(d));
+        if (d.physical <= start && start + bytes <= d.physical + d.pages * EFI_PAGE_SIZE)
+            return ((protocol && d.type == EfiBootServicesCode) ||
+                    d.type == EfiBootServicesData || d.type == EfiLoaderData ||
+                    d.type == EfiACPIReclaimMemory || d.type == EfiRuntimeServicesData) &&
+                   !(d.attributes & (EFI_MEMORY_NV | EFI_MEMORY_SP | EFI_MEMORY_RP));
+    }
+    return false;
 }
 #endif

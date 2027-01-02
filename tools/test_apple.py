@@ -17,8 +17,14 @@ DISK = BUILD / "hanza.img"
 ESP = BUILD / "esp"
 KERNEL = ESP / "EFI/HANZA/hanza.kernel"
 LOADER = ESP / "EFI/HANZA/load.efi"
+DIAG = ESP / "EFI/HANZA/diagnose.efi"
 MESSAGE = b"Hanza kernel entered / Apple Silicon"
-PROMPT = b"Press Enter for final checks and ExitBootServices."
+PROMPT = b"Enter: final checks and ExitBootServices   Esc: cancel"
+NEXT = b"Enter: next page"
+FINISH = b"Enter: finish"
+WITNESS = rb"Witness ([0-9a-f]{16})"
+UNSUPPORTED = (1 << 63) | 3
+ABORTED = (1 << 63) | 21
 
 
 def check(ok, detail):
@@ -28,7 +34,7 @@ def check(ok, detail):
 
 def payload():
     fallback = ESP / "EFI/BOOT/BOOTAA64.EFI"
-    files = {fallback, LOADER, KERNEL}
+    files = {fallback, LOADER, KERNEL, DIAG}
     check({p for p in ESP.rglob("*") if p.is_file()} == files, "Unexpected ESP tree")
     with DISK.open("rb") as image:
         mbr = image.read(512)
@@ -45,23 +51,29 @@ def payload():
         copy = subprocess.check_output(["mtype", "-i", fat, f"::/{p.relative_to(ESP)}"])
         check(copy == p.read_bytes(), f"Incorrect payload on FAT: {p}")
 
-    pe = LOADER.read_bytes()
-    off = struct.unpack_from("<I", pe, 60)[0]
-    signature, machine, count = struct.unpack_from("<4sHH", pe, off)
-    opt = off + 24
-    entry = struct.unpack_from("<I", pe, opt + 16)[0]
-    table = opt + struct.unpack_from("<H", pe, off + 20)[0]
-    check(pe == fallback.read_bytes() and pe[:2] == b"MZ" and signature == b"PE\0\0" and
-          machine == 0xaa64 and pe[opt:opt + 2] == b"\x0b\x02" and
-          pe[opt + 68:opt + 70] == b"\x0a\0", "Expected PE32+ AArch64 EFI application")
-    for i in range(count):
-        size, rva, raw, start, flags = struct.unpack_from("<IIII12xI", pe, table + i * 40 + 8)
-        if flags & 0x20000000 and rva <= entry < rva + min(size, raw) and start + raw <= len(pe):
-            break
-    else:
-        raise SystemExit("EFI entry is outside executable code")
-    check(MESSAGE not in pe and MESSAGE.decode().encode("utf-16-le") not in pe,
-          "Kernel marker leaked into EFI")
+    check(DIAG.read_bytes() == fallback.read_bytes() != LOADER.read_bytes(),
+          "The fallback must be diagnostic only")
+    linkage = (BUILD / "diagnose.efi.map").read_text()
+    check("diagnose.obj" in linkage and not re.search(r"main\.obj|enter\.obj|enter_kernel|smoke_stop",
+                                                      linkage), "Unsafe diagnostic linkage")
+    for app in (DIAG, LOADER):
+        pe = app.read_bytes()
+        off = struct.unpack_from("<I", pe, 60)[0]
+        signature, machine, count = struct.unpack_from("<4sHH", pe, off)
+        opt = off + 24
+        entry = struct.unpack_from("<I", pe, opt + 16)[0]
+        table = opt + struct.unpack_from("<H", pe, off + 20)[0]
+        check(pe[:2] == b"MZ" and signature == b"PE\0\0" and
+              machine == 0xaa64 and pe[opt:opt + 2] == b"\x0b\x02" and
+              pe[opt + 68:opt + 70] == b"\x0a\0", "Expected PE32+ AArch64 EFI application")
+        for i in range(count):
+            size, rva, raw, start, flags = struct.unpack_from("<IIII12xI", pe, table + i * 40 + 8)
+            if flags & 0x20000000 and rva <= entry < rva + min(size, raw) and start + raw <= len(pe):
+                break
+        else:
+            raise SystemExit("EFI entry is outside executable code")
+        check(MESSAGE not in pe and MESSAGE.decode().encode("utf-16-le") not in pe,
+              "Kernel marker leaked into EFI")
 
     elf = KERNEL.read_bytes()
     offsets = {row[4]: int(row[0], 16) for row in
@@ -76,7 +88,7 @@ def payload():
           MESSAGE in elf[:length], "Invalid kernel segment or entry")
     objects = set(re.findall(r"([^ /]+\.o):", (BUILD / "kernel.map").read_text()))
     check(objects == {"apple.o", "display.o"}, f"Unexpected kernel objects: {objects}")
-    for path in (LOADER, KERNEL):
+    for path in (DIAG, LOADER, KERNEL):
         code = subprocess.check_output([shutil.which("llvm-objdump") or "objdump",
                                         "-d", path], text=True)
         check(not re.search(r"\b(hvc|smc|daifclr|icc_\w+|cnt\w+_el\d|"
@@ -132,7 +144,23 @@ def screen(request, name, segment, offsets):
     check(pixels == expected, "Virtual screen does not match the expected kernel display")
 
 
-def boot(command, name, segment, offsets, disk=DISK, reject=None):
+def witness(request, data, name, negative):
+    address = int(re.search(WITNESS, data)[1], 16)
+    dump = BUILD / f"{name}-returns.bin"
+    request("pmemsave", val=address, size=30 * 48, filename=str(dump))
+    records = list(struct.iter_unpack("<6Q", dump.read_bytes()))
+    # Two slots per scenario, diagnosis first. No smoke launch for REPORT
+    # and no diagnostic for CHANGED (mutation after the smoke prompt).
+    expected = {0: UNSUPPORTED, 1: UNSUPPORTED} if negative else {
+        **{i: UNSUPPORTED for i in range(30) if i not in (1, 28)}, 0: 0, 26: ABORTED, 27: ABORTED}
+    for index, status in expected.items():
+        # Actual StartImage status, EBS calls, outstanding page/pool/protocol
+        # balances, and a successful EFI allocation/free after child return.
+        check(records[index] == (status, 0, 0, 0, 0, 1),
+              f"{name} scenario {index}: bad firmware return {records[index]}")
+
+
+def boot(command, name, segment, offsets, disk, reject=None):
     log = BUILD / f"{name}.log"
     devices = [] if name == "no-gop" else ["-device", "ramfb", "-device", "qemu-xhci",
                                            "-device", "usb-kbd"]
@@ -147,17 +175,52 @@ def boot(command, name, segment, offsets, disk=DISK, reject=None):
         guest.close()
         try:
             request = monitor(stream)
-            deadline = time.monotonic() + 35
-            while (reject or PROMPT) not in (data := log.read_bytes()):
+            deadline = time.monotonic() + 65
+            pages = confirmed = 0
+            while True:
+                data = log.read_bytes()
                 check(vm.poll() is None and time.monotonic() < deadline, f"Boot failed: {log}")
-                time.sleep(0.1)
-            match = re.search(rb"Apple Silicon EFI preflight - EL([12]), 4 KiB", data)
-            check(match and MESSAGE not in data, f"Bad EFI preflight: {log}")
-            el = int(match[1])
-            if reject:
-                check(PROMPT not in data, f"Unexpected handoff prompt: {log}")
+                if name == "fallback" and b"start failed: Unsupported" in data.split(FINISH)[-1] and pages:
+                    break
+                if re.search(WITNESS, data) and (reject or data.count(PROMPT) == 3):
+                    break
+                if data.count(NEXT) + data.count(FINISH) > pages:
+                    if not pages and devices:
+                        request("screendump", filename=str(BUILD / f"{name}-diag.png"), format="png")
+                    pages += 1
+                    if data.count(b"Hanza diagnose.efi") == 14:
+                        request("send-key", keys=[{"type": "qcode", "data": "esc"}])
+                    else:
+                        vm.stdin.write(b"\r")
+                        vm.stdin.flush()
+                elif data.count(PROMPT) > confirmed:
+                    check(confirmed < 2, f"Unexpected smoke prompt: {log}")
+                    if not confirmed:
+                        request("send-key", keys=[{"type": "qcode", "data": "x"}])
+                        time.sleep(0.35)
+                        check(log.read_bytes() == data, "A non-Enter key advanced preflight")
+                    request("send-key", keys=[{"type": "qcode", "data": "ret" if confirmed else "esc"}])
+                    confirmed += 1
+                time.sleep(0.15)
+            el = 2 if name == "el2" else 1
+            check(f"EL{el} MMU=on TTBR0=4 KiB CPU=PASS".encode() in data and MESSAGE not in data,
+                  f"Bad CPU report: {log}")
+            if name == "fallback":
+                check(b"Hanza diagnose.efi" in data and b"NO-GO" in data and PROMPT not in data,
+                      "Unmodified fallback must return without handoff")
             else:
-                check(name != "el2" or el == 2, "Expected an EL2 test")
+                witness(request, data, name, reject)
+            if reject:
+                check(data.count(reject) >= 2 and PROMPT not in data and b"NO-GO" in data,
+                      f"Missing diagnostic or smoke rejection: {log}")
+            elif name != "fallback":
+                for token in (b"PASS | virtual checks", b"DT memreserve", b"DT framebuffer", b"DT reserved-memory",
+                              b"FDT absent", b"FDT invalid", b"FDT unsupported", b"FDT unreadable",
+                              b"bounds/overflow=FAIL", b"X2R10G10B10 unsupported",
+                              b"EFI reserved=FAIL", b"NO-GO: final checks failed"):
+                    check(token in data, f"Missing {token!r}: {log}")
+                check(confirmed == 2 and data.count(FINISH) == 13 and data.count(NEXT),
+                      f"Missing confirmation or diagnostic page: {log}")
                 request("screendump", filename=str(BUILD / f"{name}-efi.png"), format="png")
                 request("send-key", keys=[{"type": "qcode", "data": "ret"}])
                 for delay in (1, 0.5):
@@ -176,8 +239,9 @@ def boot(command, name, segment, offsets, disk=DISK, reject=None):
                 screen(request, name, segment, offsets)
             request("quit")
             check(vm.wait(timeout=10) == 0, "QEMU quit failed")
-            result = reject.decode() if reject else "ELF in RAM, full framebuffer, masked halt"
-            print(f"PASS: QEMU EDK II {name}, EL{el}, {result}")
+            result = "diagnostic fallback returned" if name == "fallback" else (
+                reject.decode() if reject else "28 returns, cancel, recheck, ELF, pixels and masked halt")
+            print(f"PASS: QEMU EDK II {name}, EL{el}, {result}", flush=True)
         finally:
             if vm.poll() is None:
                 vm.terminate()  # Only this disposable test child.
@@ -186,18 +250,23 @@ def boot(command, name, segment, offsets, disk=DISK, reject=None):
 if __name__ == "__main__":
     segment, offsets = payload()
     command = sys.argv[1:]
-    boot(command, "display", segment, offsets)
-    el2 = command.copy()
-    el2[el2.index("-machine") + 1] = "virt,virtualization=on"
-    el2[el2.index("-accel") + 1] = "tcg"
-    el2[el2.index("-cpu") + 1] = "cortex-a72"
-    boot(el2, "el2", segment, offsets)
-    boot(command, "no-gop", segment, offsets, reject=b"Apple Silicon requires GOP")
+    boot(command, "fallback", segment, offsets, DISK)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
-        disk = Path(tmp) / "wrong.img"
+        disk = Path(tmp) / "observed.img"
         shutil.copyfile(DISK, disk)
+        subprocess.run(["mcopy", "-o", "-i", f"{disk}@@1048576", BUILD / "parent.efi",
+                        "::/EFI/BOOT/BOOTAA64.EFI"], check=True)
+        boot(command, "display", segment, offsets, disk)
+        el2 = command.copy()
+        el2[el2.index("-machine") + 1] = "virt,virtualization=on"
+        el2[el2.index("-accel") + 1] = "tcg"
+        el2[el2.index("-cpu") + 1] = "cortex-a72"
+        boot(el2, "el2", segment, offsets, disk)
+        boot(command, "no-gop", segment, offsets, disk, b"Apple Silicon requires GOP")
         wrong = Path(tmp) / "hanza.kernel"
-        wrong.write_bytes(KERNEL.read_bytes().replace(MESSAGE, b"?" * len(MESSAGE)))
-        subprocess.run(["mcopy", "-o", "-i", f"{disk}@@1048576", wrong,
-                        "::/EFI/HANZA/hanza.kernel"], check=True)
-        boot(command, "wrong-kernel", segment, offsets, disk, b"Cannot load hanza.kernel")
+        for name, bad in (("wrong-kernel", KERNEL.read_bytes().replace(MESSAGE, b"?" * len(MESSAGE))),
+                          ("bad-elf", b"?" * 120)):
+            wrong.write_bytes(bad)
+            subprocess.run(["mcopy", "-o", "-i", f"{disk}@@1048576", wrong,
+                            "::/EFI/HANZA/hanza.kernel"], check=True)
+            boot(command, name, segment, offsets, disk, b"Cannot load hanza.kernel")

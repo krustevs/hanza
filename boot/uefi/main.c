@@ -1,15 +1,16 @@
 #include "loader.h"
 #ifdef HANZA_APPLE_SMOKE
-#include "apple.h"
+#include "preflight.h"
 #endif
 
-#define DATA_PAGES (1 + STACK_PAGES + POOL_PAGES)
 _Static_assert(sizeof(struct boot_info) <= EFI_PAGE_SIZE, "Boot info needs its own page");
 
 // Console and file services must already be finished before the first exit attempt.
 static EFI_STATUS exit_boot_services(EFI_BOOT_SERVICES *boot, EFI_HANDLE image,
-                                     struct boot_info *info, const struct kernel_image *kernel)
+                                     const struct loader_state *p)
 {
+    struct boot_info *info = p->info;
+    const struct kernel_image *kernel = &p->kernel;
     // One loader allocation: raw map | equal space for ranges | mutable bitmap.
     void *storage = NULL;
     size_t capacity = 0, bitmap_bytes = 0, key;
@@ -48,8 +49,8 @@ static EFI_STATUS exit_boot_services(EFI_BOOT_SERVICES *boot, EFI_HANDLE image,
                 info->bitmap = (uint8_t *)storage + 2 * capacity;
                 info->bitmap_bytes = bitmap_bytes;
 #ifdef HANZA_APPLE_SMOKE
-                unsigned el = smoke_level();
-                if (!smoke_map(&map, info) || !smoke_mappings(info, el)) {
+                unsigned el = p->el;
+                if (!apple_final(p, &map)) {
                     status = EFI_UNSUPPORTED;
                     break;
                 }
@@ -107,8 +108,14 @@ static EFI_STATUS exit_boot_services(EFI_BOOT_SERVICES *boot, EFI_HANDLE image,
 
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table)
 {
+    struct loader_state p;
     EFI_BOOT_SERVICES *boot = system_table->BootServices;
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console = system_table->ConOut;
+#ifdef HANZA_APPLE_SMOKE
+    EFI_STATUS status = apple_prepare(image, system_table, &p, false);
+    if (status)
+        return release_image(boot, &p, status);
+#else
     if (!console || !console->ClearScreen || !console->OutputString)
         return EFI_LOAD_ERROR;
     EFI_STATUS status = boot->SetWatchdogTimer(0, 0, 0, NULL);
@@ -116,53 +123,25 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table)
         return status;
     console->ClearScreen(console);
     console->OutputString(console, u"Hanza load.efi (" HANZA_ARCH u")\r\n");
-#ifdef HANZA_APPLE_SMOKE
-    unsigned el = smoke_level();
-    if (!el) {
-        console->OutputString(console, u"Unsupported ARM64 EL, MMU, caches or granule\r\n");
-        return EFI_LOAD_ERROR;
-    }
-    status = console->OutputString(console, el == 1 ? u"Apple Silicon EFI preflight - EL1, 4 KiB\r\n" :
-                                                     u"Apple Silicon EFI preflight - EL2, 4 KiB\r\n");
-    if (status)
-        return status;
-#endif
-
-    struct kernel_image kernel;
-    status = load_kernel(boot, image, &kernel);
-    if (status) {
+    status = prepare_image(boot, image, &p);
+    if (!p.kernel.entry) {
         console->OutputString(console, u"Cannot load hanza.kernel\r\n");
         return status;
     }
-
-    // Boot info | downward-growing stack | reserved MMU workspace.
-    uint64_t data;
-    status = boot->AllocatePages(AllocateAnyPages, EfiLoaderData, DATA_PAGES, &data);
     if (!status) {
-        status = EFI_LOAD_ERROR;
-        if (valid_pages(data, DATA_PAGES)) {
-            struct boot_info *info = (void *)data;
-            info->image_base = kernel.base;
-            info->image_bytes = kernel.pages * EFI_PAGE_SIZE;
-            info->stack_bytes = STACK_PAGES * EFI_PAGE_SIZE;
-            info->table_pool = (void *)(data + (1 + STACK_PAGES) * EFI_PAGE_SIZE);
-            info->pool_bytes = POOL_PAGES * EFI_PAGE_SIZE;
-            console->OutputString(console, u"hanza.kernel loaded\r\n");
-            status = prepare_display(system_table, &info->display);
-            if (!status) {
-                status = exit_boot_services(boot, image, info, &kernel);
-#ifdef HANZA_APPLE_SMOKE
-                if (status == EFI_UNSUPPORTED)
-                    console->OutputString(console, u"Unsupported EFI memory map or ARM64 mappings\r\n");
-#endif
-            }
-            if (!status)
-                enter_kernel(info, (uintptr_t)info->table_pool, kernel.entry,
-                             kernel.base, kernel.base + kernel.pages * EFI_PAGE_SIZE);
-        }
-        boot->FreePages(data, DATA_PAGES);
+        console->OutputString(console, u"hanza.kernel loaded\r\n");
+        status = prepare_display(system_table, &p.info->display);
     }
-    boot->FreePages(kernel.base, kernel.pages);
+#endif
+    if (!status)
+        status = exit_boot_services(boot, image, &p);
+    if (!status)
+        enter_kernel(p.info, (uintptr_t)p.info->table_pool, p.kernel.entry,
+                     p.kernel.base, p.kernel.base + p.kernel.pages * EFI_PAGE_SIZE);
+#ifdef HANZA_APPLE_SMOKE
+    console->OutputString(console, u"NO-GO: final checks failed\r\n");
+#else
     console->OutputString(console, u"Cannot prepare kernel handoff\r\n");
-    return status;
+#endif
+    return release_image(boot, &p, status);
 }
