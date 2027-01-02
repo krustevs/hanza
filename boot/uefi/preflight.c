@@ -9,14 +9,19 @@ static enum fdt_status inspect_tree(const struct loader_state *p, const struct e
 {
     const EFI_GUID guid = FDT_GUID;
     EFI_SYSTEM_TABLE *system = p->system;
+    a->dt_stage = "system.size";
     if (system->Hdr.HeaderSize < sizeof(*system))
         return FDT_UNREADABLE;
     const EFI_CONFIGURATION_TABLE *entries = system->ConfigurationTable;
     size_t count = system->NumberOfTableEntries;
+    a->dt_stage = "config.count";
     if (!count)
         return FDT_ABSENT;
-    if (count > 256 || (uintptr_t)entries % 8 ||
-        !smoke_readable(map, p->el, entries, count * sizeof(*entries), false))
+    if (count > 256)
+        return FDT_UNREADABLE;
+    a->dt_stage = "config.array";
+    a->dt_access = smoke_access(map, p->el, entries, count * sizeof(*entries), 8, false);
+    if (a->dt_access)
         return FDT_UNREADABLE;
     for (size_t i = 0; i < count; i++) {
         const uint8_t *id = (const void *)&entries[i].VendorGuid;
@@ -24,68 +29,102 @@ static enum fdt_status inspect_tree(const struct loader_state *p, const struct e
         while (n < sizeof(guid) && id[n] == ((const uint8_t *)&guid)[n])
             n++;
         if (n == sizeof(guid)) {
+            a->dt_stage = a->dtb ? "config.duplicate" : "config.null";
             if (a->dtb || !entries[i].VendorTable)
                 return FDT_INVALID;
             a->dtb = entries[i].VendorTable;
         }
     }
+    a->dt_stage = "config.missing";
     if (!a->dtb)
         return FDT_ABSENT;
-    if ((uintptr_t)a->dtb % 8 || !smoke_readable(map, p->el, a->dtb, FDT_HEADER, false))
+    a->dt_stage = "header";
+    a->dt_access = smoke_access(map, p->el, a->dtb, FDT_HEADER, 8, false);
+    if (a->dt_access)
         return FDT_UNREADABLE;
-    a->dtb_size = fdt_size(a->dtb);
-    if (!a->dtb_size)
-        return FDT_INVALID;
-    if (!smoke_readable(map, p->el, a->dtb, a->dtb_size, false))
+    a->header_read = true;
+    enum fdt_status status = read_fdt_header(a->dtb, FDT_HEADER, &a->tree);
+    if (status != FDT_OK)
+        return status;
+    a->dt_stage = "blob";
+    size_t total = a->tree.header.total;
+    a->dt_access = smoke_access(map, p->el, a->dtb, total, 8, false);
+    if (a->dt_access)
         return FDT_UNREADABLE;
-    return parse_fdt(a->dtb, a->dtb_size, &a->tree);
+    return parse_fdt(a->dtb, total, &a->tree);
 }
 
-static bool inspect_gop(const struct loader_state *p, const struct efi_memory_map *map, struct audit *a)
+static const char *inspect_gop(const struct loader_state *p, const struct efi_memory_map *map,
+                               struct audit *a)
 {
-    if ((uintptr_t)p->gop % 8 || !smoke_readable(map, p->el, p->gop, sizeof(*p->gop), true))
-        return false;
+    if (!p->gop)
+        return "absent";
+    if (smoke_access(map, p->el, p->gop, sizeof(*p->gop), 8, true))
+        return "protocol.access";
     const EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode = p->gop->Mode;
-    if ((uintptr_t)mode % 8 || !smoke_readable(map, p->el, mode, sizeof(*mode), true))
-        return false;
+    if (smoke_access(map, p->el, mode, sizeof(*mode), 8, true))
+        return "mode.access";
     const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *i = mode->Info;
-    if (mode->SizeOfInfo < sizeof(*i) || (uintptr_t)i % 4 ||
-        !smoke_readable(map, p->el, i, sizeof(*i), true))
-        return false;
+    if (mode->SizeOfInfo < sizeof(*i))
+        return "info.size";
+    if (smoke_access(map, p->el, i, sizeof(*i), 4, true))
+        return "info.access";
     a->gop_read = true;
     a->fb = (struct framebuffer){(void *)mode->FrameBufferBase, mode->FrameBufferSize,
         i->HorizontalResolution, i->VerticalResolution, i->PixelsPerScanLine, i->PixelFormat};
     __builtin_memcpy(a->masks, i->PixelInformation, sizeof(a->masks));
-    return mode->Mode < mode->MaxMode && !i->Version && smoke_bounds(&a->fb) &&
-           valid_framebuffer(&a->fb);
+    if (mode->Mode >= mode->MaxMode)
+        return "mode.index";
+    if (i->Version)
+        return "info.version";
+    if (!smoke_bounds(&a->fb))
+        return "bounds";
+    if (!valid_framebuffer(&a->fb))
+        return i->PixelFormat == 2 ? "bitmask" : i->PixelFormat == 3 ? "BltOnly" : "format";
+    return NULL;
 }
 
 static bool inspect(const struct loader_state *p, struct audit *a, const struct efi_memory_map *map)
 {
-    a->gop_read = a->mode_ok = a->layout = a->ownership = a->mappings = false;
+    a->gop_read = a->header_read = false;
+    a->mode = a->layout = a->reserved = a->loader = a->mappings = SKIPPED;
     a->dtb = NULL;
-    a->dtb_size = 0;
-    a->fdt = FDT_UNREADABLE;
+    a->dt_access = NULL;
+    a->fdt = FDT_SKIPPED;
     a->cpu = smoke_cpu_state();
+    a->dt_stage = a->mode_reason = a->mapping_reason = a->map_ok ? "CPU/EL" : "map";
     if (!a->map_ok || !a->cpu.ok || a->cpu.el != p->el)
         return false;
     a->fdt = inspect_tree(p, map, a);
-    a->mode_ok = inspect_gop(p, map, a);
-    if (!a->mode_ok)
+    a->mode_reason = inspect_gop(p, map, a);
+    a->mode = a->mode_reason ? FAILED : PASSED;
+    // Coverage is arithmetic on a snapshot, independent of renderer support.
+    if (a->gop_read && a->fb.pixels && a->fb.bytes &&
+        a->fb.bytes <= UINT64_MAX - (uintptr_t)a->fb.pixels)
+        a->reserved = smoke_coverage(map, &a->fb, &a->coverage) ? PASSED : FAILED;
+    a->mapping_reason = "mode";
+    if (a->mode != PASSED)
         return false;
-    a->layout = a->fdt == FDT_OK && smoke_layout(&a->tree, &a->fb);
+    if (a->fdt == FDT_OK)
+        a->layout = smoke_layout(&a->tree, &a->fb) ? PASSED : FAILED;
     struct boot_info *info = p->info;
+    a->mapping_reason = "image/data";
     if (!info)
         return false;
     const struct framebuffer *previous = &info->display;
+    a->mapping_reason = "GOP-changed";
     if (previous->pixels && (previous->pixels != a->fb.pixels || previous->bytes != a->fb.bytes ||
         previous->width != a->fb.width || previous->height != a->fb.height ||
         previous->stride != a->fb.stride || previous->bgr != a->fb.bgr))
         return false;
     info->display = a->fb;
-    a->ownership = smoke_map(map, info);
-    a->mappings = a->ownership && smoke_mappings(info, p->el);
-    return a->layout && a->mappings;
+    a->loader = smoke_loader_map(map, info) ? PASSED : FAILED;
+    a->mapping_reason = a->loader == PASSED ? "EFI-coverage" : "loader-map";
+    if (a->loader != PASSED || a->reserved != PASSED)
+        return false;
+    a->mapping_reason = smoke_mapping_error(info, p->el);
+    a->mappings = a->mapping_reason ? FAILED : PASSED;
+    return a->layout == PASSED && a->mappings == PASSED;
 }
 
 // Called only after translate_map and boot_owns on each final snapshot.

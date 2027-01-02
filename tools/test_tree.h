@@ -7,7 +7,7 @@
 
 struct fixture {
     uint8_t data[1024];
-    size_t pos, first_property, stride, frame, strings;
+    size_t pos, first_property, stride, frame, strings, compatible;
 };
 
 static void put32(uint8_t *p, uint32_t n)
@@ -50,7 +50,18 @@ static void scalar(struct fixture *f, unsigned offset, unsigned n)
     emit(f, n);
 }
 
-static void fixture(struct fixture *f, uint64_t base, int extra)
+enum fixture_kind { VIRTUAL, EXTRA_RESERVED, APPLE_LIST, FB_LIST };
+
+static void string_prop(struct fixture *f, unsigned offset, const char *s, size_t bytes)
+{
+    prop(f, offset, bytes);
+    for (size_t i = 0; i < bytes; i++)
+        f->data[f->pos++] = s[i];
+    while (f->pos % 4)
+        f->data[f->pos++] = 0;
+}
+
+static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
 {
     static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0width\0height\0stride\0format\0ranges";
     f->pos = 40;
@@ -64,8 +75,11 @@ static void fixture(struct fixture *f, uint64_t base, int extra)
     f->first_property = f->pos;
     scalar(f, 0, 2);
     scalar(f, 15, 2);
-    prop(f, 27, sizeof("linux,dummy-virt"));
-    literal(f, "linux,dummy-virt");
+    static const char board[] = "apple,j615\0apple,t8122\0apple,arm-platform";
+    if (kind == APPLE_LIST)
+        string_prop(f, 27, board, sizeof(board));
+    else
+        string_prop(f, 27, "linux,dummy-virt", sizeof("linux,dummy-virt"));
     begin(f, "memory@40000000");
     prop(f, 38, 16);
     emit(f, 0);
@@ -73,7 +87,7 @@ static void fixture(struct fixture *f, uint64_t base, int extra)
     emit(f, 0);
     emit(f, 0x20000000);
     emit(f, 2);
-    if (extra) {
+    if (kind == EXTRA_RESERVED) {
         begin(f, "reserved-memory");
         scalar(f, 0, 2);
         scalar(f, 15, 2);
@@ -88,9 +102,18 @@ static void fixture(struct fixture *f, uint64_t base, int extra)
         emit(f, 2);
     }
     begin(f, "chosen");
+    if (kind == APPLE_LIST) {
+        scalar(f, 0, 2);
+        scalar(f, 15, 2);
+        prop(f, 69, 0);
+    }
     begin(f, "framebuffer");
-    prop(f, 27, sizeof("simple-framebuffer"));
-    literal(f, "simple-framebuffer");
+    f->compatible = f->pos;
+    static const char list[] = "apple,simple-framebuffer\0simple-framebuffer";
+    if (kind == APPLE_LIST || kind == FB_LIST)
+        string_prop(f, 27, list, sizeof(list));
+    else
+        string_prop(f, 27, "simple-framebuffer", sizeof("simple-framebuffer"));
     prop(f, 38, 16);
     f->frame = f->pos;
     emit(f, base >> 32);
@@ -101,8 +124,10 @@ static void fixture(struct fixture *f, uint64_t base, int extra)
     scalar(f, 48, 600);
     scalar(f, 55, 3200);
     f->stride = f->pos - 4;
-    prop(f, 62, sizeof("x8r8g8b8"));
-    literal(f, "x8r8g8b8");
+    if (kind == APPLE_LIST)
+        string_prop(f, 62, "x2r10g10b10", sizeof("x2r10g10b10"));
+    else
+        string_prop(f, 62, "x8r8g8b8", sizeof("x8r8g8b8"));
     emit(f, 2);
     emit(f, 2);
     emit(f, 2);

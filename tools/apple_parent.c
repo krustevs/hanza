@@ -5,11 +5,12 @@
 
 enum scenario {
     REPORT, MISSING, BAD_MAGIC, BAD_SIZE, BAD_PROPERTY, VERSION, INVALID_POINTER,
-    SHORT_ROW, WRAPPED, MASK10, NO_OWNER, PITCH, CONFLICT, ESCAPE, CHANGED, BOOT
+    SHORT_ROW, WRAPPED, MASK10, NO_OWNER, PITCH, CONFLICT, APPLE_GAP, BAD_PAD, DUPLICATE,
+    FUTURE, SHORT_BLOB, ESCAPE, CHANGED, BOOT
 };
 
 struct observation {
-    uint64_t status, exits, pages, pools, protocols, alive;
+    uint64_t status, exits, pages, pools, protocols, alive, reads;
 };
 static struct observation results[BOOT][2], *current;
 static enum scenario test;
@@ -19,7 +20,7 @@ static EFI_SYSTEM_TABLE child;
 static unsigned lookups;
 
 struct simulation {
-    EFI_CONFIGURATION_TABLE entry;
+    EFI_CONFIGURATION_TABLE entries[2];
     struct fixture dt;
     EFI_GRAPHICS_OUTPUT_PROTOCOL graphics;
     EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE mode;
@@ -59,12 +60,77 @@ static EFI_STATUS free_pool(void *buf)
     return status;
 }
 
+// Expose only the one read-only file. The child cannot call write, delete,
+// or other file operations through either of these private protocol views.
+static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *volume;
+static EFI_FILE_PROTOCOL *root, *kernel;
+static EFI_FILE_PROTOCOL root_view, file_view;
+
+static EFI_STATUS close_file(EFI_FILE_PROTOCOL *self)
+{
+    EFI_FILE_PROTOCOL **slot = self == &root_view ? &root : &kernel;
+    EFI_STATUS status = (*slot)->Close(*slot);
+    if (!status)
+        *slot = NULL;
+    return status;
+}
+
+static EFI_STATUS read_file(EFI_FILE_PROTOCOL *self, size_t *size, void *buffer)
+{
+    (void)self;
+    return kernel->Read(kernel, size, buffer);
+}
+
+static EFI_STATUS seek_file(EFI_FILE_PROTOCOL *self, uint64_t position)
+{
+    (void)self;
+    return kernel->SetPosition(kernel, position);
+}
+
+static EFI_STATUS open_file(EFI_FILE_PROTOCOL *self, EFI_FILE_PROTOCOL **file,
+                            CHAR16 *name, uint64_t mode, uint64_t attributes)
+{
+    static const CHAR16 expected[] = u"\\EFI\\HANZA\\hanza.kernel";
+    if (self != &root_view || mode != 1 || attributes || kernel)
+        return EFI_UNSUPPORTED;
+    for (unsigned i = 0; i < sizeof(expected) / sizeof(*expected); i++)
+        if (name[i] != expected[i])
+            return EFI_UNSUPPORTED;
+    EFI_STATUS status = root->Open(root, &kernel, name, mode, attributes);
+    if (!status) {
+        current->reads++;
+        file_view.Close = close_file;
+        file_view.Read = read_file;
+        file_view.SetPosition = seek_file;
+        *file = &file_view;
+    }
+    return status;
+}
+
+static EFI_STATUS open_volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *self, EFI_FILE_PROTOCOL **out)
+{
+    (void)self;
+    EFI_STATUS status = volume->OpenVolume(volume, &root);
+    if (!status) {
+        root_view.Open = open_file;
+        root_view.Close = close_file;
+        *out = &root_view;
+    }
+    return status;
+}
+
 static EFI_STATUS open_protocol(EFI_HANDLE h, EFI_GUID *g, void **out, EFI_HANDLE agent,
                                 EFI_HANDLE ctl, uint32_t flags)
 {
     EFI_STATUS status = real->OpenProtocol(h, g, out, agent, ctl, flags);
-    if (!status)
+    if (!status) {
         current->protocols++;
+        if (g->a == 0x964e5b22) {
+            static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL view = {.OpenVolume = open_volume};
+            volume = *out;
+            *out = &view;
+        }
+    }
     return status;
 }
 
@@ -87,11 +153,16 @@ static EFI_STATUS forbidden(EFI_HANDLE h, size_t key)
 static EFI_STATUS get_map(size_t *size, void *buf, size_t *key, size_t *stride, uint32_t *version)
 {
     EFI_STATUS status = real->GetMemoryMap(size, buf, key, stride, version);
-    if (!status && test == NO_OWNER) {
+    if (!status && (test == NO_OWNER || test == SHORT_BLOB)) {
         for (size_t n = 0; n < *size; n += *stride) {
             struct descriptor *d = (void *)((uint8_t *)buf + n);
-            if (d->physical == sim->mode.FrameBufferBase)
+            if (test == NO_OWNER && d->physical == sim->mode.FrameBufferBase)
                 d->type = EfiConventionalMemory;
+            // End just the synthetic descriptor after the checked header.
+            uint64_t last = (uintptr_t)sim->dt.data + 39;
+            if (test == SHORT_BLOB && d->physical <= last &&
+                last < d->physical + d->pages * EFI_PAGE_SIZE)
+                d->pages = (last - d->physical) / EFI_PAGE_SIZE + 1;
         }
     }
     return status;
@@ -124,9 +195,12 @@ static void configure(EFI_SYSTEM_TABLE *system)
     } else {
         sim->mode.FrameBufferBase = 0x46200000;
     }
-    fixture(&sim->dt, sim->mode.FrameBufferBase, test == CONFLICT);
-    sim->entry = (EFI_CONFIGURATION_TABLE){dt, sim->dt.data};
-    child.ConfigurationTable = &sim->entry;
+    if (test == APPLE_GAP)
+        sim->mode.FrameBufferBase = 1ULL << 42; // Outside guest RAM. Metadata only.
+    fixture(&sim->dt, sim->mode.FrameBufferBase,
+            test == APPLE_GAP ? APPLE_LIST : test == CONFLICT ? EXTRA_RESERVED : VIRTUAL);
+    sim->entries[0] = (EFI_CONFIGURATION_TABLE){dt, sim->dt.data};
+    child.ConfigurationTable = sim->entries;
     child.NumberOfTableEntries = 1;
     lookups = 0;
     switch (test) {
@@ -134,10 +208,18 @@ static void configure(EFI_SYSTEM_TABLE *system)
     case BAD_MAGIC: sim->dt.data[0] = 0; break;
     case BAD_SIZE: put32(sim->dt.data + 4, UINT32_MAX); break;
     case BAD_PROPERTY: put32(sim->dt.data + sim->dt.first_property + 4, UINT32_MAX); break;
-    case VERSION: put32(sim->dt.data + 20, 18); break;
-    case INVALID_POINTER: sim->entry.VendorTable = (void *)(UINTPTR_MAX - 7); break;
+    case VERSION: put32(sim->dt.data + 24, 18); break;
+    case SHORT_BLOB: put32(sim->dt.data + 4, 2 * EFI_PAGE_SIZE); break;
+    case FUTURE: put32(sim->dt.data + 20, 18); break;
+    case BAD_PAD: sim->dt.data[sim->dt.compatible + 12 + sizeof("simple-framebuffer")] = 1; break;
+    case DUPLICATE:
+        sim->entries[1] = sim->entries[0];
+        child.NumberOfTableEntries = 2;
+        break;
+    case INVALID_POINTER: sim->entries[0].VendorTable = (void *)(UINTPTR_MAX - 7); break;
     case SHORT_ROW: sim->info.PixelsPerScanLine = 799; break;
     case WRAPPED: sim->mode.FrameBufferBase = UINT64_MAX - 3; break;
+    case APPLE_GAP:
     case MASK10:
         sim->info.PixelFormat = 2;
         sim->info.PixelInformation[0] = 0x3ff00000;
@@ -224,7 +306,8 @@ EFI_STATUS efi_main(EFI_HANDLE parent, EFI_SYSTEM_TABLE *system)
             current->status = start(parent, smoke ? u"\\EFI\\HANZA\\load.efi" :
                                                    u"\\EFI\\HANZA\\diagnose.efi");
             void *token;
-            if (!real->AllocatePool(EfiLoaderData, 64, &token) && !real->FreePool(token))
+            if (!root && !kernel && !real->AllocatePool(EfiLoaderData, 64, &token) &&
+                !real->FreePool(token))
                 current->alive = 1;
             if (test == REPORT && !smoke && current->status)
                 negative = true; // Missing GOP or bad ELF. Also exercise load.efi.

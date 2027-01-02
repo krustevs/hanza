@@ -93,6 +93,11 @@ static const char *result(bool ok)
     return ok ? "PASS" : "FAIL";
 }
 
+static const char *outcome(enum check check)
+{
+    return check == SKIPPED ? "SKIPPED" : result(check == PASSED);
+}
+
 static bool overlaps(const struct descriptor *d, uint64_t base, size_t bytes)
 {
     return bytes && bytes <= UINT64_MAX - base && d->physical < base + bytes &&
@@ -107,17 +112,33 @@ static void descriptors(struct console *c, const struct loader_state *p, const s
     line(c, "EFI map v%u entries=%u step=%u (addresses and attributes hex)",
          map->version, (unsigned)(map->size / map->stride), (unsigned)map->stride);
     unsigned others = 0;
+    uint64_t below = 0, above = UINT64_MAX;
+    size_t span = a->header_read && a->tree.header.total <= FDT_LIMIT &&
+                  a->tree.header.total >= FDT_HEADER ? a->tree.header.total : 1;
+    if (a->reserved != SKIPPED) {
+        const struct coverage *v = &a->coverage;
+        line(c, "GOP/EFI hits=%u overlap=%x eligible=%x", v->hits, v->overlap, v->reserved);
+        line(c, "GOP/EFI gap=%x wrong-type=%u unsafe-attrs=%u", (uint64_t)a->fb.bytes - v->overlap,
+             (unsigned)v->wrong_type, (unsigned)v->protected);
+    }
     for (size_t i = 0; i < map->size && !c->status; i += map->stride) {
         struct descriptor d;
         __builtin_memcpy(&d, (const uint8_t *)map->data + i, sizeof(d));
+        if (a->reserved != SKIPPED && !a->coverage.hits) {
+            uint64_t end = d.physical + d.pages * EFI_PAGE_SIZE;
+            if (end <= (uintptr_t)a->fb.pixels && below < end)
+                below = end;
+            if (d.physical >= (uintptr_t)a->fb.pixels + a->fb.bytes && above > d.physical)
+                above = d.physical;
+        }
         const char *tag;
-        if (a->gop_read && overlaps(&d, (uintptr_t)a->fb.pixels, a->fb.bytes))
+        if (a->reserved != SKIPPED && overlaps(&d, (uintptr_t)a->fb.pixels, a->fb.bytes))
             tag = "GOP";
         else if (p->kernel.entry && overlaps(&d, p->kernel.base, p->kernel.pages * EFI_PAGE_SIZE))
             tag = "ELF";
         else if (p->info && overlaps(&d, (uintptr_t)p->info, DATA_PAGES * EFI_PAGE_SIZE))
             tag = "data";
-        else if (a->dtb && overlaps(&d, (uintptr_t)a->dtb, 1))
+        else if (a->dtb && overlaps(&d, (uintptr_t)a->dtb, span))
             tag = "FDT";
         else if (p->gop && overlaps(&d, (uintptr_t)p->gop, 1))
             tag = "GOP-if";
@@ -131,24 +152,84 @@ static void descriptors(struct console *c, const struct loader_state *p, const s
         line(c, "%s type=%u base=%x pages=%x attr=%x", tag, d.type, d.physical, d.pages,
              d.attributes);
     }
+    if (below)
+        line(c, "EFI below GOP ends at %x (exclusive)", below);
+    if (above != UINT64_MAX)
+        line(c, "EFI above GOP starts at %x", above);
     if (others > 12)
         line(c, "Other reserved descriptors omitted: %u", others - 12);
 }
 
+static void tree_status(struct console *c, const struct audit *a)
+{
+    static const char *const status[] = {
+        "absent", "unreadable", "invalid", "unsupported", "valid", "SKIPPED"
+    };
+    const struct tree *t = &a->tree;
+    line(c, "FDT %s base=%x bytes=%u", status[a->fdt], (uint64_t)a->dtb,
+         a->header_read ? t->header.total : 0u);
+    if (a->header_read && t->error)
+        line(c, "FDT code=%s offset=%x hex depth=%u", t->error, (uint64_t)t->offset, t->depth);
+    else if (a->fdt != FDT_OK)
+        line(c, "FDT stage=%s %s", a->dt_stage, a->dt_access ? a->dt_access : "");
+}
+
 static void tree_report(struct console *c, const struct audit *a)
 {
-    static const char *const status[] = {"absent", "unreadable", "invalid", "unsupported", "valid"};
     static const char *const kinds[] = {"memory", "memreserve", "reserved-memory", "framebuffer"};
     static const char *const formats[] = {"unknown", "x8r8g8b8", "x8b8g8r8", "x2r10g10b10"};
-    line(c, "FDT %s base=%x bytes=%u", status[a->fdt], (uint64_t)a->dtb, a->dtb_size);
+    const struct tree *t = &a->tree;
+    if (a->header_read && t->header.total) {
+        const struct fdt_header *h = &t->header;
+        line(c, "DTB version=%u last-compatible=%u reserve=%x", h->version, h->compatible,
+             (uint64_t)h->reserve);
+        line(c, "DTB hex struct=%x+%x strings=%x+%x", (uint64_t)h->structure,
+             (uint64_t)h->bytes, (uint64_t)h->names, (uint64_t)h->strings);
+    }
     if (a->fdt != FDT_OK)
         return;
-    const struct tree *t = &a->tree;
-    line(c, "DT virt=%u ambiguous=%u FB %ux%u row bytes=%u %s", (unsigned)t->virt,
-         (unsigned)t->ambiguous, t->width, t->height, t->stride, formats[t->layout]);
-    for (size_t i = 0; i < t->count; i++)
-        line(c, "DT %s base=%x bytes=%x", kinds[t->ranges[i].kind],
-             t->ranges[i].base, t->ranges[i].bytes);
+    line(c, "DT virt=%u j615=%u t8122=%u canonical17=%u ambiguous=%u", (unsigned)t->virt,
+         (unsigned)t->j615, (unsigned)t->t8122, (unsigned)t->canonical, (unsigned)t->ambiguous);
+    const struct framebuffer *fb = &a->fb;
+    const struct region *scanout = NULL;
+    for (size_t i = 0; i < t->count; i++) {
+        const struct region *r = &t->ranges[i];
+        if (r->kind == SCANOUT)
+            scanout = r;
+    }
+    line(c, "DT framebuffer nodes=%u", t->frames);
+    if (t->frames == 1) {
+        line(c, "DT %s simple=%u active=%u single-reg=%u", t->chosen ? "/chosen" : "/",
+             (unsigned)t->simple, (unsigned)t->active, (unsigned)t->single_reg);
+        line(c, "DT FB %ux%u row bytes=%u %s", t->width, t->height, t->stride, formats[t->layout]);
+    }
+    // Compare declarations only. This never counts as validation of physical pitch.
+    if (a->reserved != SKIPPED && t->frames == 1 && scanout && t->simple &&
+        t->active && t->single_reg) {
+        enum pixel_layout pixels = fb->bgr == 0 ? RGBX : fb->bgr == 1 ? BGRX :
+            fb->bgr == 2 && smoke_rgb10(a->masks) ? RGB10 : UNKNOWN_PIXEL;
+        line(c, "DT/GOP base=%s size=%s dimensions=%s", result(scanout->base == (uintptr_t)fb->pixels),
+             result(scanout->bytes == fb->bytes), result(t->width == fb->width && t->height == fb->height));
+        line(c, "DT/GOP row vs 4*GOP=%s format=%s (reported only)",
+             pixels && t->stride ? result(t->stride == (uint64_t)fb->stride * 4) : "SKIPPED",
+             pixels && t->layout ? result(pixels == t->layout) : "SKIPPED");
+    } else {
+        line(c, "DT/GOP comparison SKIPPED");
+    }
+    for (size_t i = 0; i < t->count; i++) {
+        const struct region *r = &t->ranges[i];
+        const char *relation = "SKIPPED";
+        if (a->reserved != SKIPPED) {
+            uint64_t base = (uintptr_t)fb->pixels, end = base + fb->bytes;
+            if (r->base == base && r->bytes == fb->bytes)
+                relation = "exact";
+            else if (r->base <= base && r->base + r->bytes >= end)
+                relation = "covers";
+            else
+                relation = r->base < end && base < r->base + r->bytes ? "partial" : "none";
+        }
+        line(c, "DT %s base=%x bytes=%x GOP=%s", kinds[r->kind], r->base, r->bytes, relation);
+    }
 }
 
 EFI_STATUS apple_report(const struct loader_state *p, const struct audit *a,
@@ -176,7 +257,7 @@ EFI_STATUS apple_report(const struct loader_state *p, const struct audit *a,
         const struct framebuffer *fb = &a->fb;
         const char *format = fb->bgr == 0 ? "RGBx" : fb->bgr == 1 ? "BGRx" :
             fb->bgr == 2 && smoke_rgb10(a->masks) ? "X2R10G10B10 unsupported" : "unsupported";
-        line(&c, "GOP %ux%u stride=%u pixels", fb->width, fb->height, fb->stride);
+        line(&c, "GOP %ux%u reported stride=%u pixels", fb->width, fb->height, fb->stride);
         line(&c, "format=%u %s", fb->bgr, format);
         line(&c, "base=%x aperture=%x hex bounds/overflow=%s", (uint64_t)fb->pixels,
              (uint64_t)fb->bytes, result(smoke_bounds(fb)));
@@ -185,12 +266,18 @@ EFI_STATUS apple_report(const struct loader_state *p, const struct audit *a,
     } else {
         line(&c, p->gop ? "GOP metadata unavailable" : "Apple Silicon requires GOP");
     }
-    line(&c, "map=%s mode=%s EFI reserved=%s mappings=%s", result(a->map_ok),
-         result(a->mode_ok), result(a->ownership), result(a->mappings));
-    line(&c, "Virtual profile + DT layout/reservation=%s", result(a->layout));
+    if (a->mode_reason)
+        line(&c, "map=%s mode=%s %s EFI reserved=%s", result(a->map_ok), outcome(a->mode),
+             a->mode_reason, outcome(a->reserved));
+    else
+        line(&c, "map=%s mode=PASS EFI reserved=%s", result(a->map_ok), outcome(a->reserved));
+    line(&c, "loader map=%s mappings=%s %s", outcome(a->loader), outcome(a->mappings),
+         a->mapping_reason ? a->mapping_reason : "");
+    line(&c, "Virtual profile + DT layout/reservation=%s", outcome(a->layout));
     if (diagnostic) {
-        descriptors(&c, p, a, map);
+        tree_status(&c, a);
         tree_report(&c, a);
+        descriptors(&c, p, a, map);
         line(&c, pass ? "PASS | virtual checks only | no kernel execution" :
                         "NO-GO | incomplete or inconsistent evidence");
         return prompt(&c, u"Enter: finish   Esc: return to firmware\r\n");

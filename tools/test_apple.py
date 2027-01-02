@@ -25,6 +25,7 @@ FINISH = b"Enter: finish"
 WITNESS = rb"Witness ([0-9a-f]{16})"
 UNSUPPORTED = (1 << 63) | 3
 ABORTED = (1 << 63) | 21
+SCENARIOS = 20  # Through CHANGED, indexed as in apple_parent.c.
 
 
 def check(ok, detail):
@@ -56,6 +57,10 @@ def payload():
     linkage = (BUILD / "diagnose.efi.map").read_text()
     check("diagnose.obj" in linkage and not re.search(r"main\.obj|enter\.obj|enter_kernel|smoke_stop",
                                                       linkage), "Unsafe diagnostic linkage")
+    objects = set(re.findall(r"(\S+\.obj)\s*$", linkage, re.M))
+    check(objects == {f"{name}.obj" for name in
+                      "diagnose image memory_map apple fdt layout preflight report".split()},
+          f"Unexpected diagnostic objects: {objects}")
     for app in (DIAG, LOADER):
         pe = app.read_bytes()
         off = struct.unpack_from("<I", pe, 60)[0]
@@ -147,16 +152,18 @@ def screen(request, name, segment, offsets):
 def witness(request, data, name, negative):
     address = int(re.search(WITNESS, data)[1], 16)
     dump = BUILD / f"{name}-returns.bin"
-    request("pmemsave", val=address, size=30 * 48, filename=str(dump))
-    records = list(struct.iter_unpack("<6Q", dump.read_bytes()))
+    request("pmemsave", val=address, size=SCENARIOS * 2 * 56, filename=str(dump))
+    records = list(struct.iter_unpack("<7Q", dump.read_bytes()))
     # Two slots per scenario, diagnosis first. No smoke launch for REPORT
     # and no diagnostic for CHANGED (mutation after the smoke prompt).
+    changed = 2 * (SCENARIOS - 1)
     expected = {0: UNSUPPORTED, 1: UNSUPPORTED} if negative else {
-        **{i: UNSUPPORTED for i in range(30) if i not in (1, 28)}, 0: 0, 26: ABORTED, 27: ABORTED}
+        **{i: UNSUPPORTED for i in range(2 * SCENARIOS) if i not in (1, changed)},
+        0: 0, changed - 2: ABORTED, changed - 1: ABORTED}
     for index, status in expected.items():
         # Actual StartImage status, EBS calls, outstanding page/pool/protocol
-        # balances, and a successful EFI allocation/free after child return.
-        check(records[index] == (status, 0, 0, 0, 0, 1),
+        # balances, post-return allocation with files closed and one read-only open.
+        check(records[index] == (status, 0, 0, 0, 0, 1, 1),
               f"{name} scenario {index}: bad firmware return {records[index]}")
 
 
@@ -188,7 +195,7 @@ def boot(command, name, segment, offsets, disk, reject=None):
                     if not pages and devices:
                         request("screendump", filename=str(BUILD / f"{name}-diag.png"), format="png")
                     pages += 1
-                    if data.count(b"Hanza diagnose.efi") == 14:
+                    if data.count(b"Hanza diagnose.efi") == SCENARIOS - 1:
                         request("send-key", keys=[{"type": "qcode", "data": "esc"}])
                     else:
                         vm.stdin.write(b"\r")
@@ -219,7 +226,30 @@ def boot(command, name, segment, offsets, disk, reject=None):
                               b"bounds/overflow=FAIL", b"X2R10G10B10 unsupported",
                               b"EFI reserved=FAIL", b"NO-GO: final checks failed"):
                     check(token in data, f"Missing {token!r}: {log}")
-                check(confirmed == 2 and data.count(FINISH) == 13 and data.count(NEXT),
+                reports = [r.split(b"Hanza load.efi")[0] for r in data.split(b"Hanza diagnose.efi")[1:]]
+                for index, needles in {
+                    0: [b"EFI reserved=PASS", b"mappings=PASS", b"reservation=PASS"],
+                    2: [b"code=header.magic offset=0", b"reservation=SKIPPED"],
+                    3: [b"code=header.size offset=4"],
+                    4: [b"code=prop.length offset=54 hex depth=1"],
+                    5: [b"code=header.compat offset=18"],
+                    6: [b"stage=header EFI-RAM"],
+                    8: [b"mode=FAIL bounds EFI reserved=SKIPPED"],
+                    9: [b"mode=FAIL bitmask EFI reserved=PASS", b"mappings=SKIPPED mode"],
+                    10: [b"wrong-type=1", b"mappings=SKIPPED EFI-coverage"],
+                    11: [b"row vs 4*GOP=FAIL", b"reservation=FAIL"],
+                    13: [b"DT virt=0 j615=1 t8122=1", b"/chosen simple=1 active=1",
+                         b"row vs 4*GOP=PASS format=PASS", b"GOP/EFI hits=0",
+                         b"gap=300000", b"EFI reserved=FAIL", b"mappings=SKIPPED mode",
+                         b"reservation=SKIPPED"],
+                    14: [b"code=prop.padding offset=ff hex depth=3"],
+                    15: [b"stage=config.duplicate"],
+                    16: [b"FDT valid", b"canonical17=0", b"reservation=FAIL"],
+                    17: [b"FDT unreadable", b"stage=blob EFI-RAM", b"reservation=SKIPPED"],
+                }.items():
+                    for needle in needles:
+                        check(needle in reports[index], f"Scenario {index} missing {needle!r}: {log}")
+                check(confirmed == 2 and data.count(FINISH) == SCENARIOS - 2 and data.count(NEXT),
                       f"Missing confirmation or diagnostic page: {log}")
                 request("screendump", filename=str(BUILD / f"{name}-efi.png"), format="png")
                 request("send-key", keys=[{"type": "qcode", "data": "ret"}])
@@ -240,7 +270,8 @@ def boot(command, name, segment, offsets, disk, reject=None):
             request("quit")
             check(vm.wait(timeout=10) == 0, "QEMU quit failed")
             result = "diagnostic fallback returned" if name == "fallback" else (
-                reject.decode() if reject else "28 returns, cancel, recheck, ELF, pixels and masked halt")
+                reject.decode() if reject else f"{2 * SCENARIOS - 2} returns, read-only opens, "
+                "cancel, recheck, ELF, pixels and masked halt")
             print(f"PASS: QEMU EDK II {name}, EL{el}, {result}", flush=True)
         finally:
             if vm.poll() is None:

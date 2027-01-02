@@ -42,11 +42,21 @@ struct cpu_state {
 
 struct cpu_state smoke_cpu_state(void);
 unsigned smoke_level(void);
-bool smoke_readable(const struct efi_memory_map *map, unsigned el, const void *p, size_t size, bool protocol);
+const char *smoke_access(const struct efi_memory_map *map, unsigned el, const void *p,
+                         size_t size, size_t alignment, bool protocol);
 bool smoke_ram(const struct efi_memory_map *map, uintptr_t start, size_t bytes, bool protocol);
 bool smoke_layout(const struct tree *t, const struct framebuffer *fb);
 bool smoke_bounds(const struct framebuffer *fb);
-bool smoke_map(const struct efi_memory_map *map, const struct boot_info *info);
+struct coverage {
+    uint64_t overlap, reserved;
+    unsigned hits;
+    bool wrong_type, protected;
+};
+
+bool smoke_coverage(const struct efi_memory_map *map, const struct framebuffer *fb,
+                    struct coverage *coverage);
+bool smoke_loader_map(const struct efi_memory_map *map, const struct boot_info *info);
+const char *smoke_mapping_error(const struct boot_info *info, unsigned el);
 bool smoke_mappings(const struct boot_info *info, unsigned el);
 void smoke_vectors(void);
 _Noreturn void smoke_stop(void);

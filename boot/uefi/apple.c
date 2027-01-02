@@ -54,18 +54,35 @@ static bool mapped(unsigned el, uintptr_t start, size_t bytes, enum purpose use)
     return true;
 }
 
-bool smoke_readable(const struct efi_memory_map *map, unsigned el, const void *p, size_t size, bool protocol)
+const char *smoke_access(const struct efi_memory_map *map, unsigned el, const void *p,
+                         size_t size, size_t alignment, bool protocol)
 {
-    return el && smoke_ram(map, (uintptr_t)p, size, protocol) && mapped(el, (uintptr_t)p, size, METADATA);
+    if (!p || (uintptr_t)p % alignment)
+        return "null/align";
+    if (!smoke_ram(map, (uintptr_t)p, size, protocol))
+        return "EFI-RAM";
+    if (!el || !mapped(el, (uintptr_t)p, size, METADATA))
+        return "AT-read";
+    return NULL;
+}
+
+const char *smoke_mapping_error(const struct boot_info *info, unsigned el)
+{
+    if (!el || smoke_level() != el)
+        return "CPU";
+    const struct framebuffer *fb = &info->display;
+    if (!valid_framebuffer(fb) || fb->bytes > 64 * 1024 * 1024)
+        return "mode";
+    if (!mapped(el, info->image_base, info->image_bytes, CODE))
+        return "AT-code/WXN";
+    if (!mapped(el, (uintptr_t)info, EFI_PAGE_SIZE + info->stack_bytes, STACK))
+        return "AT-stack";
+    if (!mapped(el, (uintptr_t)fb->pixels, fb->bytes, VIDEO))
+        return "AT-video";
+    return NULL;
 }
 
 bool smoke_mappings(const struct boot_info *info, unsigned el)
 {
-    if (!el || smoke_level() != el)
-        return false;
-    const struct framebuffer *fb = &info->display;
-    return valid_framebuffer(fb) && fb->bytes <= 64 * 1024 * 1024 &&
-           mapped(el, info->image_base, info->image_bytes, CODE) &&
-           mapped(el, (uintptr_t)info, EFI_PAGE_SIZE + info->stack_bytes, STACK) &&
-           mapped(el, (uintptr_t)fb->pixels, fb->bytes, VIDEO);
+    return !smoke_mapping_error(info, el);
 }

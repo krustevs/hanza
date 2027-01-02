@@ -15,7 +15,8 @@ bool smoke_bounds(const struct framebuffer *fb)
 // alone has no owner, and never replaces the EFI and translation checks.
 bool smoke_layout(const struct tree *t, const struct framebuffer *fb)
 {
-    if (!t->virt || t->ambiguous || t->count != 3 || !smoke_bounds(fb) || !valid_framebuffer(fb) ||
+    if (!t->canonical || t->fb_list || !t->virt || t->ambiguous || t->count != 3 ||
+        !smoke_bounds(fb) || !valid_framebuffer(fb) ||
         fb->width != t->width || fb->height != t->height ||
         (uint64_t)fb->stride * 4 != t->stride || (fb->bgr ? BGRX : RGBX) != t->layout)
         return false;

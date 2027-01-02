@@ -70,33 +70,52 @@ bool boot_owns(const struct memory_range *ranges, size_t count, uint64_t start, 
 }
 
 #ifdef HANZA_APPLE_SMOKE
-// Only after translate_map has checked descriptor bounds, sizes and disjointness
-// and boot_owns has proved complete loader coverage. No PMM use on this path.
-bool smoke_map(const struct efi_memory_map *map, const struct boot_info *info)
+// Only on a validated, disjoint snapshot. Count intersections even if
+// the pixel format is unsupported. Never access the advertised pixels.
+#define UNSAFE_ATTRIBUTES (EFI_MEMORY_RUNTIME | EFI_MEMORY_NV | EFI_MEMORY_SP | EFI_MEMORY_RP)
+#define UNSAFE_WRITE (UNSAFE_ATTRIBUTES | EFI_MEMORY_RO | EFI_MEMORY_WP)
+
+bool smoke_coverage(const struct efi_memory_map *map, const struct framebuffer *fb,
+                    struct coverage *c)
 {
-    uintptr_t fb = (uintptr_t)info->display.pixels;
-    size_t covered = 0;
+    *c = (struct coverage){0};
+    uint64_t base = (uintptr_t)fb->pixels;
+    if (!base || !fb->bytes || fb->bytes > UINT64_MAX - base)
+        return false;
     for (size_t i = 0; i < map->size; i += map->stride) {
         struct descriptor d;
         __builtin_memcpy(&d, (const uint8_t *)map->data + i, sizeof(d));
         uint64_t end = d.physical + d.pages * EFI_PAGE_SIZE;
-        uint64_t unsafe = EFI_MEMORY_RUNTIME | EFI_MEMORY_NV | EFI_MEMORY_SP | EFI_MEMORY_RP;
+        uint64_t first = d.physical > base ? d.physical : base;
+        uint64_t last = end < base + fb->bytes ? end : base + fb->bytes;
+        if (first >= last)
+            continue;
+        c->hits++;
+        c->overlap += last - first;
+        c->wrong_type |= d.type != EfiReservedMemoryType;
+        c->protected |= (d.attributes & UNSAFE_WRITE) != 0;
+        if (d.type == EfiReservedMemoryType && !(d.attributes & UNSAFE_WRITE))
+            c->reserved += last - first;
+    }
+    return c->reserved == fb->bytes;
+}
+
+// translate_map and boot_owns must already have proved loader coverage.
+bool smoke_loader_map(const struct efi_memory_map *map, const struct boot_info *info)
+{
+    for (size_t i = 0; i < map->size; i += map->stride) {
+        struct descriptor d;
+        __builtin_memcpy(&d, (const uint8_t *)map->data + i, sizeof(d));
+        uint64_t end = d.physical + d.pages * EFI_PAGE_SIZE;
         if (d.physical < info->image_base + info->image_bytes && info->image_base < end &&
-            (d.type != EfiLoaderCode || (d.attributes & (unsafe | EFI_MEMORY_XP))))
+            (d.type != EfiLoaderCode || (d.attributes & (UNSAFE_ATTRIBUTES | EFI_MEMORY_XP))))
             return false;
         if (d.physical < (uintptr_t)info + EFI_PAGE_SIZE + info->stack_bytes &&
             (uintptr_t)info < end &&
-            (d.type != EfiLoaderData || (d.attributes & (unsafe | EFI_MEMORY_RO | EFI_MEMORY_WP))))
+            (d.type != EfiLoaderData || (d.attributes & UNSAFE_WRITE)))
             return false;
-        uint64_t first = d.physical > fb ? d.physical : fb;
-        uint64_t last = end < fb + info->display.bytes ? end : fb + info->display.bytes;
-        if (first < last) {
-            if (d.type != EfiReservedMemoryType || (d.attributes & (unsafe | EFI_MEMORY_RO | EFI_MEMORY_WP)))
-                return false;
-            covered += last - first;
-        }
     }
-    return covered && covered == info->display.bytes;
+    return true;
 }
 
 // A validated, disjoint map is a prerequisite. Never follow a table pointer
