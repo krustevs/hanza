@@ -11,7 +11,8 @@
 2. Press **Enter** in the guest to start the kernel. This is the last
    keyboard input handled by UEFI. The loader obtains the final memory
    map and exits Boot Services.
-3. After the PMM, HVMM, breakpoint and [timer IRQ](interrupts.md) checks,
+3. After the PMM, HVMM, breakpoint, [timer IRQ](interrupts.md) and
+   [context switch](context.md) checks,
    look for `Hanza HVMM ready`
    with an emerald bar divided into eight one-second segments. The
    [kernel](../kernel/main.c) draws directly into the framebuffer and
@@ -25,7 +26,7 @@ After editing the code, wait for both VMs to show **Stopped**. From the
 repository root, run
 
 ```sh
-make test && make utm
+make test && make test-apple-silicon && make utm
 ```
 
 Wait for both update messages and `Ready` before pressing **Play**.
@@ -43,7 +44,7 @@ Use `0` for transparency, `1` for shadows, `2` for the main color,
 `3` for accents and `4` for highlights. Use plain ASCII with LF line
 endings and no spaces. The file is optional.
 
-Run `make test && make utm` with both guests stopped. The [build step](../tools/sprite.awk)
+Run `make test && make test-apple-silicon && make utm` with both guests stopped. The [build step](../tools/sprite.awk)
 packs two indices per byte into `build/sprite.h`. The [renderer](../kernel/display.c)
 draws whole pixels above the ready message in emerald and white. The
 accident screen uses warm colors to the right of the diagnostic text.
@@ -89,7 +90,7 @@ Keep any existing **Hanza** ARM64 VM in place and add only the missing VM.
 3. Use **Move** in UTM to place the package outside the private app
    container at the path above. Keep the shortcut in the library.
    Check `utmctl list` for two distinct UUIDs and two stopped VMs.
-4. Run `make test && make utm`. Check both screens and the automatic
+4. Run `make test && make test-apple-silicon && make utm`. Check both screens and the automatic
    shutdown in each VM as described above.
    For other package locations, supply `UTM_VM_ARM64` and/or
    `UTM_VM_X86_64` to Make. The old `UTM_VM` override applies only to
@@ -151,13 +152,13 @@ make test-x86_64 FIRMWARE_X86_64="$(brew --prefix qemu)/share/qemu/edk2-x86_64-c
 The terminal targets run without a graphical framebuffer. The kernel
 prints `Hanza kernel entered`, the [PMM report](../README.md#physical-memory-experiment),
 the [exception checks](exceptions.md), the
-[HVMM report](../README.md#hvmm-virtual-memory-experiment) and the
-[timer samples](interrupts.md). It then polls the serial port for
+[HVMM report](../README.md#hvmm-virtual-memory-experiment), the
+[timer samples](interrupts.md) and the [context trace](context.md). It then polls the serial port for
 **Enter** and powers off. In this mode no key
 is required in the loader.
 
 `make test` runs [synthetic memory tests](../tools/test_memory.c) on
-the host and [three headless QEMU boots](../tools/test_boot.py) per
+the host and [four headless QEMU boots](../tools/test_boot.py) per
 architecture. The first two use 256 and 512 MiB of RAM. Each allows 30
 seconds for the boot messages, checks the block counts, addresses, reuse,
 exhaustion and restoration, and verifies that more RAM yields more blocks
@@ -173,6 +174,8 @@ stays visible, sends Enter and allows 10 seconds for shutdown. The third
 keeps only the first 120 bytes of `hanza.kernel` on a temporary disk
 copy. The loader must report `Cannot load hanza.kernel` without entering
 the kernel. The test then terminates that temporary QEMU process.
+The fourth boot uses a kernel that corrupts a saved register. Check
+`context-fault/serial.log` for the expected failure after four turns.
 
 Two more [disposable QEMU boots](../tools/test_accident.py) per architecture
 check a fatal breakpoint without a screen and a fatal read with a virtual

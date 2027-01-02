@@ -6,7 +6,7 @@
 
 struct hvmm_report {
     uint64_t previous, root, active;
-    uintptr_t va, alias;
+    uintptr_t va, alias, stacks;
     uint64_t first, second, observed, remapped;
 };
 

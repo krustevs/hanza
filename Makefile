@@ -14,6 +14,7 @@ SMOKE := $(APPLE)/esp/EFI/HANZA/load.efi
 DIAG := $(APPLE)/esp/EFI/HANZA/diagnose.efi
 ACCIDENTS := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.kernel)
 ACCIDENT_IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/accident/hanza.img)
+CONTEXT_FAULTS := $(foreach arch,$(ARCHES),build/$(arch)/context-fault/hanza.kernel)
 KERNELS := $(foreach arch,$(ARCHES),build/$(arch)/esp/EFI/HANZA/hanza.kernel)
 IMAGES := $(foreach arch,$(ARCHES),build/$(arch)/hanza.img)
 
@@ -94,7 +95,7 @@ $(LOADERS): build/%/esp/EFI/HANZA/load.efi: \
 		/nodefaultlib /timestamp:0 /out:$@ $^
 
 KERNEL_DEPS := include/boot.h include/physical.h kernel/platform.h kernel/pmm.h \
-	kernel/hvmm.h kernel/mmu.h kernel/exception.h kernel/irq.h kernel/display.h Makefile
+	kernel/hvmm.h kernel/mmu.h kernel/exception.h kernel/irq.h kernel/display.h kernel/context.h Makefile
 build/%/kernel/main.o: kernel/main.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
@@ -106,6 +107,18 @@ build/%/accident/main.o: kernel/main.c $(KERNEL_DEPS)
 build/%/kernel/irq.o: kernel/irq.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/kernel/context.o: kernel/context.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -c $< -o $@
+
+build/%/context-fault/context.o: kernel/context.c $(KERNEL_DEPS)
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) $(CFLAGS) -fpie -DHANZA_CONTEXT_FAULT -c $< -o $@
+
+build/%/kernel/context_switch.o: kernel/arch/%_context.S Makefile
+	mkdir -p $(@D)
+	$(CLANG) $(KERNEL_$*) -c $< -o $@
 
 build/%/kernel/exception.o: kernel/exception.c $(KERNEL_DEPS)
 	mkdir -p $(@D)
@@ -152,12 +165,16 @@ build/arm64/kernel/platform.o build/x86_64/kernel/platform.o: build/%/kernel/pla
 	mkdir -p $(@D)
 	$(CLANG) $(KERNEL_$*) $(CFLAGS) -Ikernel -fpie -c $(filter %.c,$^) -o $@
 
-COMMON_KERNEL := display.o pmm.o hvmm.o mmu.o switch.o platform.o exception.o irq.o
+COMMON_KERNEL := display.o pmm.o hvmm.o mmu.o switch.o platform.o exception.o irq.o \
+	context.o context_switch.o
 $(ACCIDENTS): build/%/accident/hanza.kernel: build/%/accident/main.o \
 		$(addprefix build/%/kernel/,$(COMMON_KERNEL)) kernel/kernel.ld
 $(KERNELS): build/%/esp/EFI/HANZA/hanza.kernel: build/%/kernel/main.o \
 		$(addprefix build/%/kernel/,$(COMMON_KERNEL)) kernel/kernel.ld
-$(KERNELS) $(ACCIDENTS):
+$(CONTEXT_FAULTS): build/%/context-fault/hanza.kernel: build/%/kernel/main.o \
+		$(addprefix build/%/kernel/,$(filter-out context.o,$(COMMON_KERNEL))) \
+		build/%/context-fault/context.o kernel/kernel.ld
+$(KERNELS) $(ACCIDENTS) $(CONTEXT_FAULTS):
 	mkdir -p $(@D)
 	$(LD_LLD) -pie --no-dynamic-linker -z max-page-size=4096 -T kernel/kernel.ld -Map=$@.map -o $@ $(filter %.o,$^)
 
@@ -251,7 +268,8 @@ build/test-memory: tools/test_memory.c boot/uefi/memory_map.c kernel/pmm.c \
 	$(CLANG) -std=c11 -O2 -Wall -Wextra -Iinclude -Iboot/uefi -Ikernel $(filter %.c,$^) -o $@
 
 test: test-arm64 test-x86_64
-test-arm64 test-x86_64: test-%: build/%/hanza.img build/%/accident/hanza.img test-memory
+test-arm64 test-x86_64: test-%: build/%/hanza.img build/%/accident/hanza.img \
+		build/%/context-fault/hanza.kernel test-memory
 	$(PYTHON) tools/test_boot.py $* $(QEMU_BOOT)
 	$(PYTHON) -B tools/test_accident.py $* $(QEMU_BOOT)
 

@@ -233,6 +233,12 @@ bool hvmm_start(const struct boot_info *info, struct pmm *p, struct hvmm_report 
     // Two consecutive pages for architecture tables (full IDT plus GDT).
     if (!scratch || !reserve(&t) || r->root == r->previous)
         return false;
+    // Two consecutive, private stack pages after all tables. Like the
+    // exception page these stay pinned in the loader-owned pool until poweroff.
+    r->stacks = (uintptr_t)reserve(&t);
+    if (!r->stacks || !reserve(&t) || !pinned(&t, r->stacks, DATA_RW) ||
+        !pinned(&t, r->stacks + PAGE_BYTES, DATA_RW))
+        return false;
     mmu_activate(r->root, scratch);
     r->active = mmu_root();
     return r->active == r->root && exercise(&t, p, r) && mmu_root() == r->root;

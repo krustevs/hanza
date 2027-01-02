@@ -18,6 +18,8 @@ The [synchronous exception handler](docs/exceptions.md) returns only from
 expected probes. Unexpected faults halt the kernel with **HANZA ACCIDENT**.
 A [hardware timer](docs/interrupts.md) then interrupts a running loop
 eight times. The kernel checks each return and stops the timer.
+Two [kernel tasks](docs/context.md) then take turns on separate stacks
+and return control to the original boot context.
 
 Hanza is developed with the assistance of AI coding agents, primarily
 OpenAI Codex. The project maintainer determines its direction and approves
@@ -44,7 +46,8 @@ make test
 ```
 
 This tests synthetic memory maps on the host, then boots each architecture
-with 256 and 512 MiB in QEMU and checks rejection of a truncated kernel.
+with 256 and 512 MiB in QEMU. Separate boots check rejection of a
+truncated kernel and detection of a corrupted saved register.
 Two extra boots per architecture check the serial and graphical fatal paths.
 UTM is optional. Run `make run` or `make run-x86_64` to try it yourself.
 Here is one ARM64 run with 512 MiB, omitting seven memory probes
@@ -55,21 +58,25 @@ Addresses and counts can vary.
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486684 ranges=5 reserved_ranges=57 block_bytes=4096 free=121671
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121668
+PMM usable_KiB=486680 ranges=5 reserved_ranges=57 block_bytes=4096 free=121670
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121667
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121671
+PMM exhausted=reject reserved=ok restored=121670
 ...
-SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b952d4 sp=0x45b6ee80 status=0x600003c5
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b94ad4 sp=0x45b6dd00 status=0x600003c5
 SYNC continued registers=ok stack=ok flags=ok masked=ok
-HVMM previous=0x47fff000 root=0x45b6f000 active=0x45b6f000 image=0x45b8f000 bitmap=0x45b65b18
+HVMM previous=0x47fff000 root=0x45b6e000 active=0x45b6e000 image=0x45b8e000 bitmap=0x45b64b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121671
-IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480240 masked_irqs=0
-IRQ tick=1 id=27 elapsed=240147 progress=33135571 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121670
+IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480312 masked_irqs=0
+IRQ tick=1 id=27 elapsed=240135 progress=33348655 pc=0x45b949dc sp=0x45b6dcb0 status=0x60000345
 ...
-IRQ tick=8 id=27 elapsed=1920982 progress=299251489 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
-IRQ stopped_ticks=480511 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
+IRQ tick=8 id=27 elapsed=1920836 progress=303038777 pc=0x45b949dc sp=0x45b6dcb0 status=0x60000345
+IRQ stopped_ticks=480489 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
+CTX boot record=0x45b6ddb8 pc=0x45b9694c sp=0x45b6dd00 local=0x45b6dd78 seed=0xace0000000000000
+CTX A record=0x45b6de20 pc=0x45b96958 sp=0x45b7af00 local=0x45b7af88 seed=0xace1000400000001
+CTX B record=0x45b6de88 pc=0x45b96940 sp=0x45b7bf00 local=0x45b7bf88 seed=0xace2000400000002
+CTX order=ABABABAB boot=returned registers=ok canaries=ok masked=ok timer=off free=121670
 Press Enter to shut down.
 ```
 
@@ -117,9 +124,9 @@ See [hardware independence](docs/adr/0002-hardware-independence.md).
    Both ports initially use the firmware mappings. The image layout and handoff
    are private to this experiment. No stable ABI or address model is set.
 5. [`kernel_entry`](kernel/main.c) initializes and tests the physical
-   memory manager, then runs HVMM, the breakpoint probe and the timer test.
-   In the terminal the kernel reports the
-   results and polls the
+   memory manager, then runs HVMM, the breakpoint probe, the timer test and
+   the cooperative context switch. In the terminal it reports the results
+   and polls the
    [virt PL011](kernel/platform/virt.c) or [q35 COM1](kernel/platform/q35.c)
    itself. For graphical guests it writes [pixels](kernel/display.c)
    directly into the framebuffer described by the loader.
@@ -159,8 +166,8 @@ blocks today.
 
 ## HVMM virtual memory experiment
 
-The loader reserves 128 KiB for tables and exception data. Under the
-[UEFI handoff](https://uefi.org/specs/UEFI/2.10/02_Overview.html), loader
+The loader reserves 128 KiB for tables, exception data and two task stacks.
+Under the [UEFI handoff](https://uefi.org/specs/UEFI/2.10/02_Overview.html), loader
 allocations are accessible at their physical addresses. [HVMM](kernel/hvmm.c)
 keeps that correspondence for the image (RX), boot data (read-only,
 non-executable), stack, range list, bitmap and workspace (RW, non-executable).
@@ -193,7 +200,7 @@ address layout, a user ABI and process isolation remain open.
 ## Graphical VMs
 
 For the graphical VMs, follow the [UTM guide](docs/utm.md). With both VMs
-stopped, run `make test && make utm`. Press **Play** on **Hanza** (ARM64)
+stopped, run `make test && make test-apple-silicon && make utm`. Press **Play** on **Hanza** (ARM64)
 or **Hanza x86-64**, then press **Enter** at the loader prompt. The kernel
 shows `Hanza HVMM ready` for eight seconds and powers off the guest. Each VM
 keeps its own disk outside the repository.

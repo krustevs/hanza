@@ -20,6 +20,8 @@ Hanza — единый проект экспериментального [мик
 **HANZA ACCIDENT** и останавливается.
 После успешных проверок [аппаратный таймер](docs/interrupts.ru.md) восемь
 раз прерывает работающий цикл. Ядро проверяет возврат и останавливает таймер.
+Затем две [задачи ядра](docs/context.ru.md) по очереди работают на своих
+стеках и возвращают управление в исходный контекст.
 
 Hanza разрабатывается с помощью ИИ-агентов, прежде всего OpenAI Codex.
 Направление проекта и ключевые архитектурные решения определяет
@@ -49,7 +51,8 @@ make test
 
 Сначала на компьютере разработчика выполняются тесты с искусственными
 картами памяти. Затем QEMU загружает каждую архитектуру с 256 и 512 МиБ
-RAM и проверяет отказ при усечённом ядре. Ещё два запуска для каждой
+RAM. Отдельные запуски проверяют отказ при усечённом ядре и обнаружение
+повреждённого сохранённого регистра. Ещё два запуска для каждой
 архитектуры проверяют аварийный вывод в консоль и на экран. UTM для тестов
 не требуется.
 Для запуска вручную выполните `make run` или `make run-x86_64`.
@@ -60,21 +63,25 @@ RAM и проверяет отказ при усечённом ядре. Ещё 
 Hanza load.efi (ARM64)
 hanza.kernel loaded
 Hanza kernel entered
-PMM usable_KiB=486684 ranges=5 reserved_ranges=57 block_bytes=4096 free=121671
-PMM allocated=0x40000000 0x40001000 0x40002000 free=121668
+PMM usable_KiB=486680 ranges=5 reserved_ranges=57 block_bytes=4096 free=121670
+PMM allocated=0x40000000 0x40001000 0x40002000 free=121667
 PMM reused=0x40001000 unaligned=reject double_free=reject
-PMM exhausted=reject reserved=ok restored=121671
+PMM exhausted=reject reserved=ok restored=121670
 ...
-SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b952d4 sp=0x45b6ee80 status=0x600003c5
+SYNC ARM64 BRK code=0x3c detail=0xf2000009 pc=0x45b94ad4 sp=0x45b6dd00 status=0x600003c5
 SYNC continued registers=ok stack=ok flags=ok masked=ok
-HVMM previous=0x47fff000 root=0x45b6f000 active=0x45b6f000 image=0x45b8f000 bitmap=0x45b65b18
+HVMM previous=0x47fff000 root=0x45b6e000 active=0x45b6e000 image=0x45b8e000 bitmap=0x45b64b18
 HVMM va=0x4000000000 alias=0x4000001000 pa=0x40000000 read=0x48414e5a41303031
-HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121671
-IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480240 masked_irqs=0
-IRQ tick=1 id=27 elapsed=240147 progress=33135571 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
+HVMM remap_pa=0x40001000 read=0x48414e5a41303032 original=intact readonly=ok unmap=absent restored=121670
+IRQ source=GICv3/CNTV reference_hz=24000000 reload=240000 masked_ticks=480312 masked_irqs=0
+IRQ tick=1 id=27 elapsed=240135 progress=33348655 pc=0x45b949dc sp=0x45b6dcb0 status=0x60000345
 ...
-IRQ tick=8 id=27 elapsed=1920982 progress=299251489 pc=0x45b951dc sp=0x45b6ee30 status=0x60000345
-IRQ stopped_ticks=480511 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
+IRQ tick=8 id=27 elapsed=1920836 progress=303038777 pc=0x45b949dc sp=0x45b6dcb0 status=0x60000345
+IRQ stopped_ticks=480489 stopped_irqs=0 spurious=0 registers=ok stack=ok flags=ok masked=ok
+CTX boot record=0x45b6ddb8 pc=0x45b9694c sp=0x45b6dd00 local=0x45b6dd78 seed=0xace0000000000000
+CTX A record=0x45b6de20 pc=0x45b96958 sp=0x45b7af00 local=0x45b7af88 seed=0xace1000400000001
+CTX B record=0x45b6de88 pc=0x45b96940 sp=0x45b7bf00 local=0x45b7bf88 seed=0xace2000400000002
+CTX order=ABABABAB boot=returned registers=ok canaries=ok masked=ok timer=off free=121670
 Press Enter to shut down.
 ```
 
@@ -129,9 +136,9 @@ Press Enter to shut down.
    передачи управления действуют в рамках эксперимента. Постоянный ABI
    и модель адресации пока не выбраны.
 5. [`kernel_entry`](kernel/main.c) в обоих режимах запускает и проверяет
-   менеджер физической памяти, затем запускает HVMM, проверяет точку останова
-   и прерывания таймера. В терминале ядро выводит
-   результаты и опрашивает
+   менеджер физической памяти, затем запускает HVMM и проверяет точку
+   останова, прерывания таймера и кооперативное переключение контекстов.
+   В терминале ядро выводит результаты и опрашивает
    [PL011 на virt](kernel/platform/virt.c) или [COM1 на q35](kernel/platform/q35.c).
    В графическом режиме оно [рисует текст](kernel/display.c) прямо в
    видеобуфере, параметры которого передал загрузчик.
@@ -178,7 +185,8 @@ Press Enter to shut down.
 
 ## Виртуальная память HVMM
 
-Загрузчик резервирует 128 КиБ под таблицы и данные для обработки исключений.
+Загрузчик резервирует 128 КиБ под таблицы, данные для обработки исключений
+и стеки двух задач.
 При [передаче управления из UEFI](https://uefi.org/specs/UEFI/2.10/02_Overview.html)
 выделенная загрузчиком память доступна по адресам, равным физическим.
 [HVMM](kernel/hvmm.c) сохраняет это соответствие для образа ядра (чтение и
@@ -216,7 +224,7 @@ Press Enter to shut down.
 ## Графические машины
 
 Для запуска в графическом окне следуйте [руководству по UTM](docs/utm.ru.md).
-Когда обе машины остановлены, выполните `make test && make utm`. Нажмите
+Когда обе машины остановлены, выполните `make test && make test-apple-silicon && make utm`. Нажмите
 **Play** у **Hanza** (ARM64) или **Hanza x86-64**, затем **Enter** по приглашению
 загрузчика. Ядро покажет `Hanza HVMM ready` на восемь секунд и выключит гостевую
 машину. У каждой машины свой диск вне репозитория. Команда `make clean`

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import time
 TARGETS = {"arm64": "ARM64", "x86_64": "x86-64"}
 ENTRY = b"Hanza kernel entered\r\n"
 PROMPT = b"Press Enter to shut down.\r\n"
+CONTEXT_FAILURE = b"Context self-test failed steps=4\r\n"
 CONTINUED = b"SYNC continued registers=ok stack=ok flags=ok masked=ok\r\n"
 HEX = rb"(0x[0-9a-f]+)"
 HVMM = re.compile(
@@ -30,13 +32,17 @@ IRQ = re.compile(
 )
 TICK = re.compile(rb"IRQ tick=(\d+) id=(\d+) elapsed=(\d+) progress=(\d+) pc=" + HEX +
                   rb" sp=" + HEX + rb" status=" + HEX)
+CONTEXT = re.compile(rb"CTX (boot|A|B) record=" + HEX + rb" pc=" + HEX + rb" sp=" + HEX +
+                     rb" local=" + HEX + rb" seed=" + HEX)
+ORDER = re.compile(rb"CTX order=ABABABAB boot=returned registers=ok canaries=ok "
+                   rb"masked=ok timer=off free=(\d+)")
 REPORT = re.compile(
     rb"PMM usable_KiB=(\d+) ranges=(\d+) reserved_ranges=(\d+) block_bytes=(\d+) free=(\d+)\r\n"
     rb"PMM allocated=(0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+) free=(\d+)\r\n"
     rb"PMM reused=(0x[0-9a-f]+) unaligned=reject double_free=reject\r\n"
     rb"PMM exhausted=reject reserved=ok restored=(\d+)\r\n"
     rb"(?:SYNC [^\r\n]+\r\n){8}" + re.escape(CONTINUED)
-    + HVMM.pattern + rb"((?:IRQ [^\r\n]+\r\n){10})" + re.escape(PROMPT)
+    + HVMM.pattern + rb"((?:IRQ [^\r\n]+\r\n){10})(?:CTX [^\r\n]+\r\n){4}" + re.escape(PROMPT)
 )
 
 
@@ -175,6 +181,57 @@ def monitor(stream):
     return request
 
 
+def check_context(log, root, image, total, memory, leaf, tables):
+    """Cross-check the report against the linked PCs and live guest RAM."""
+    offsets = symbols(log.parent / "esp/EFI/HANZA/hanza.kernel")
+    lines = [line for line in log.read_bytes().splitlines() if line.startswith(b"CTX ")]
+    if len(lines) != 4 or not (end := ORDER.fullmatch(lines[-1])) or int(end[1]) != total:
+        raise SystemExit(f"Wrong context order or PMM count. See {log}")
+    arm = log.parent.name == "arm64"
+    count = 11 if arm else 6
+    boot = root - 16384
+    stack_pages = []
+    records, pcs = [], set()
+    for i, name in enumerate((b"boot", b"A", b"B")):
+        match = CONTEXT.fullmatch(lines[i])
+        if not match or match[1] != name:
+            raise SystemExit(f"Malformed context: {lines[i]!r}")
+        record, pc, sp, local, seed = (int(x, 16) for x in match.groups()[1:])
+        expected = 0xace0000000000000 + (i << 48) + ((4 if i else 0) << 32) + i
+        resume = image + offsets["resume_" + name.decode().lower()]
+        if (record % 8 or not boot <= record <= root - (count + 2) * 8 or
+                pc != resume or sp % 16 or local % 8 or seed != expected):
+            raise SystemExit(f"Bad saved context: {lines[i]!r}")
+        words = struct.unpack_from(f"<{count + 2}Q", memory, record - boot)
+        if words != (sp, pc, *range(seed, seed + count)):
+            raise SystemExit(f"Incorrect saved register set for {name!r}. See {log}")
+        records.append(record)
+        pcs.add(pc)
+        if not i:
+            if not boot <= sp < local < root:
+                raise SystemExit(f"Invalid boot return frame. See {log}")
+            continue  # The boot probe has already popped its frame.
+        page = sp & ~4095
+        if (not root + 2 * 4096 <= page < boot + len(memory) or page in tables or
+                not page + 16 <= sp < sp + 16 <= local <= page + 4096 - 24):
+            raise SystemExit(f"Wrong stack bounds or table overlap: {lines[i]!r}")
+        stack_pages.append(page)
+        flags = (3 | 3 << 8 | 1 << 10 | 3 << 53) if arm else (3 | 1 << 63)
+        if (leaf(page) & ~(0 if arm else 0x60)) != page | flags:
+            raise SystemExit(f"Stack is not identity mapped RW/NX: {page:#x}")
+        guard = 0xcafe5afeabbac000 + i
+        for address, value in ((page, guard), (page + 4088, guard ^ (2**64 - 1)),
+                               (sp, sp), (sp + 8, seed), (local, seed)):
+            if struct.unpack_from("<Q", memory, address - boot)[0] != value:
+                raise SystemExit(f"Damaged {name!r} stack at {address:#x}. See {log}")
+    stride = (count + 2) * 8
+    if (len(pcs) != 3 or records != [records[0] + i * stride for i in range(3)] or
+            stack_pages[1] != stack_pages[0] + 4096):
+        raise SystemExit(f"Incorrect context layout or duplicate continuation. See {log}")
+    print(f"PASS: QMP ABABABAB, stacks {stack_pages[0]:#x}/{stack_pages[1]:#x} RW/NX, "
+          f"locals, canaries, three continuations and {count} saved GPRs each")
+
+
 def check_physical(channel, log):
     """Read guest physical memory independently while the guest waits for Enter."""
     match = HVMM.search(log.read_bytes())
@@ -204,7 +261,8 @@ def check_physical(channel, log):
             raise SystemExit(f"Wrong physical contents {observed}. See {log}")
         if read(image, length) != kernel[:length] or any(read(bitmap, (total + 7) // 8)):
             raise SystemExit(f"Changed kernel image or busy PMM bits. See {log}")
-        pool = read(root, 32 * 4096)
+        memory = read(root - 16384, 16384 + 32 * 4096)
+        pool = memory[16384:]
 
     def leaf(address):
         table = root
@@ -225,7 +283,10 @@ def check_physical(channel, log):
         v3 = b"IRQ source=GICv3/" in log.read_bytes()
         devices = {0x9000000, 0x8000000} | ({0x80a0000, 0x80b0000} if v3 else {0x8010000})
 
+    tables = set()
+
     def device_pages(table, shift, prefix):
+        tables.add(table)
         start = table - root
         for i in range(512):
             offset = start + 8 * i
@@ -246,10 +307,11 @@ def check_physical(channel, log):
 
     if set(device_pages(root, 39, 0)) != devices:
         raise SystemExit(f"Unexpected device page set. See {log}")
+    check_context(log, root, image, total, memory, leaf, tables)
     if leaf(va) or leaf(alias):
         raise SystemExit(f"HVMM leaf still present. See {log}")
     info = root - 5 * 4096
-    for address in (image, bitmap, root, info, root + 4096):
+    for address in (image, bitmap, root, info, root + 4096, *range(root - 16384, root, 4096)):
         entry = leaf(address)
         if not (entry & 1) or entry & 0x0000fffffffff000 != address & ~4095:
             raise SystemExit(f"Lost identity mapping at {address:#x}. See {log}")
@@ -292,6 +354,13 @@ def boot(command, image, log, expected, *, reject=False):
                 if ENTRY in log.read_bytes() or b"hanza.kernel loaded" in log.read_bytes():
                     raise SystemExit(f"Invalid kernel accepted. See {log}")
                 # This disposable guest has returned to the firmware boot manager.
+                return
+
+            if expected == CONTEXT_FAILURE:
+                data = log.read_bytes()
+                if (ENTRY not in data or CONTINUED not in data or PROMPT in data or
+                        b"CTX " in data or vm.wait(timeout=10) != 0):
+                    raise SystemExit(f"Incorrect context failure path. See {log}")
                 return
 
             check_physical(host, log)
@@ -339,7 +408,15 @@ def main(arch, command):
                        check=True, timeout=30)
         boot(guest, broken, build / "test-reject.log",
              loader + b"Cannot load hanza.kernel\r\n", reject=True)
-    print(f"PASS: {target} load.efi rejected a truncated hanza.kernel")
+        print(f"PASS: {target} load.efi rejected a truncated hanza.kernel")
+
+        # Reuse only the disposable disk. B flips the high bit of a saved
+        # register on the second round. A must fail before its third turn.
+        fault = build / "context-fault/hanza.kernel"
+        subprocess.run(["mcopy", "-o", "-i", f"{broken}@@1048576", fault, f"::/{kernel}"],
+                       check=True, timeout=30)
+        boot(guest, broken, build / "context-fault/serial.log", CONTEXT_FAILURE)
+        print(f"PASS: {target} damaged register detected after ABAB, guest powered off")
 
 
 if __name__ == "__main__":

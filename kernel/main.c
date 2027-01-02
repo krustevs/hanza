@@ -1,4 +1,5 @@
 #include "boot.h"
+#include "context.h"
 #include "platform.h"
 #include "hvmm.h"
 #include "irq.h"
@@ -174,6 +175,31 @@ static void report_irq(const volatile struct irq_state *s)
     print(" registers=ok stack=ok flags=ok masked=ok\r\n");
 }
 
+static void report_context(const struct context_report *r, size_t free)
+{
+    for (unsigned id = 0; id <= 2; id++) {
+        const struct context *c = &r->cpu[id];
+        print("CTX ");
+        print(id == 0 ? "boot" : id == 1 ? "A" : "B");
+        print(" record=");
+        number((uintptr_t)c, 16);
+        print(" pc=");
+        number(c->pc, 16);
+        print(" sp=");
+        number(c->sp, 16);
+        print(" local=");
+        number(r->local[id], 16);
+        print(" seed=");
+        number(c->saved[0], 16);
+        print("\r\n");
+    }
+    print("CTX order=");
+    print(r->order);
+    print(" boot=returned registers=ok canaries=ok masked=ok timer=off free=");
+    number(free, 10);
+    print("\r\n");
+}
+
 _Noreturn void kernel_entry(const struct boot_info *info)
 {
     static const char message[] = "Hanza kernel entered";
@@ -218,6 +244,15 @@ _Noreturn void kernel_entry(const struct boot_info *info)
             print("IRQ self-test failed\r\n");
         power_off();
     }
+    struct context_report contexts;
+    if (!context_test(&contexts, report.stacks) || memory.free != memory.total) {
+        if (serial) {
+            print("Context self-test failed steps=");
+            number(contexts.steps, 10);
+            print("\r\n");
+        }
+        power_off();
+    }
     if (!serial) {
         static const char ready[] = "Hanza HVMM ready";
         show_message(&info->display, ready, sizeof(ready) - 1);
@@ -226,6 +261,7 @@ _Noreturn void kernel_entry(const struct boot_info *info)
 
     report_hvmm(&report, info, memory.free);
     report_irq(irq);
+    report_context(&contexts, memory.free);
     print("Press Enter to shut down.\r\n");
     for (;;) {
         char c = serial_getc();

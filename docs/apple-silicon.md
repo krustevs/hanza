@@ -2,8 +2,8 @@
 
 🇺🇸 **English** / [🇷🇺 Русский](apple-silicon.ru.md)
 
-**Two physical diagnostics ran. Physical kernel entry remains NO-GO.**
-On 2 January 2027 at 16:03 and 20:38 MSK, `diagnose.efi` ran on a
+**Three physical diagnostics ran. Physical kernel entry remains NO-GO.**
+On 2 January 2027 at 16:03, 20:38 and 21:10 MSK, `diagnose.efi` ran on a
 [15-inch MacBook Air M3](https://support.apple.com/en-us/102869).
 Only the diagnostic ran. [ADR-0004](adr/0004-apple-silicon-boot.md)
 keeps m1n1 and U-Boot temporary. The future native loader must take
@@ -61,12 +61,35 @@ failure and quantifies EFI coverage independently of pixel format.
 | Checks | Mode FAIL (bitmask), EFI reserved FAIL. Loader map, mappings and virtual layout SKIPPED |
 
 The first failure establishes at least one nonzero alignment byte in a
-root property. The property, writer and rest of the live tree are unknown.
+root property. That run did not identify the property, writer or remaining tree.
 The map contains no descriptor for any pixel byte. That gap grants no
 access and leaves other reservation mechanisms open. The kernel never ran.
 The operator returned to macOS and verified Macintosh HD as default,
 SIP, FileVault, unchanged partitioning and an unmounted ESP. No second
-firmware return code is inferred. Stage 15 has only run off hardware.
+firmware return code is inferred.
+
+## Third run and pause
+
+At 21:10 MSK on 2 January 2027 the stage 15 diagnostic (26624 bytes,
+[SHA-256 below](#diagnostic-builds-used-on-the-mac)) passed CPU and ELF
+checks with the unchanged kernel. The FDT walk finished as nonconforming.
+It found 28 nonzero padding bytes, first `prop.padding` at `0x77`, depth 1.
+Flags were `J615=1 T8122=1 virt=0 canonical17=0 ambiguous=1`.
+
+The only active framebuffer under `/chosen` advertised
+`apple,simple-framebuffer` and `simple-framebuffer`. DT reported 2880 × 1800,
+11520 bytes per row and `x2r10g10b10`. The extent `0x13c6800` equalled
+`reg`. All DT/GOP comparisons passed for base, size, dimensions, format
+and row length. Only the framebuffer declaration matched GOP exactly.
+EFI had zero hits. DT memory, memreserve and reserved-memory had no overlap.
+
+**NO-GO.** These reports establish neither ownership nor a usable mapping
+after ExitBootServices. The operator returned to macOS and verified the
+original partition layout, default boot, SIP and FileVault. Physical work
+is paused. A further trial requires separate approval.
+Before a 10-bit renderer, establish safe access to scanout
+outside EFI and DT RAM. The native loader remains a separate milestone
+under [ADR-0004](adr/0004-apple-silicon-boot.md).
 
 ## Build without a device
 
@@ -379,7 +402,7 @@ build/apple-silicon/compare
 python3 -B tools/test_apple_uboot.py /path/to/qemu_arm64/u-boot.bin
 ```
 
-## Proposed third diagnostic
+## Diagnostic builds used on the Mac
 
 Local build fingerprints (SHA-256). Toolchains and local artwork can
 change them. The last two rows form the original pair.
@@ -390,20 +413,3 @@ change them. The last two rows form the original pair.
 | Stage 14 diagnose.efi | 23552 | `0cb8e660aeaba0d712529bb6fc312aa7d273a8e2f4e988eb2a074b008fbcbb29` |
 | First diagnose.efi | 17920 | `735a5cc2c7d7465eee82f9a2fd6b1e62e998de5b91b0268f443ff391ad6d0e7e` |
 | Unchanged hanza.kernel | 4128 | `a6df3b9ce7bf719784bf517fafcddd787cd8918262b49ce0bfd45ac2bb82ab51` |
-
-1. Wait for independent review and separate explicit approval for any
-   physical copy or run. Verify the existing kernel, old diagnostic, new
-   diagnostic, backup, return path and macOS default. Stop on a mismatch.
-2. The proposed change is **only diagnose.efi** at the existing manual
-   path. Preserve a rollback copy. Leave load.efi, fallback, partitions,
-   bridge and policy untouched. Confirm the volume independently before
-   using the previously verified manual entry. Never assume device numbers
-   or addresses persist.
-3. Use only the diagnostic with the verified symbolic address and
-   `fatload` / `bootefi` without a DT argument. Record every page privately.
-   Capture the padding count, first offset and depth, any later fatal code
-   and offset, header, compatible flags, node statuses, reg, row bytes,
-   format, reservations, GOP/EFI hits, gaps and skip reasons. Do not probe
-   addresses or export a raw tree. Finish with Enter or cancel with Esc.
-   Record the actual return, confirm the prompt and normal macOS default boot.
-   Stop here even if every comparison passes. No physical handoff is approved.
