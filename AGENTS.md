@@ -26,6 +26,11 @@ Apply these rules to every task, including follow-up tasks in the same chat.
 - Use `make test-arm64` or `make test-x86_64` during iteration. Keep the
   outputs under `build/arm64/` and `build/x86_64/` separate. Use HVF for
   ARM64 when available on Apple silicon and TCG for x86-64.
+- Follow [ADR-0005](docs/adr/0005-platform-support-matrix.md): keep the
+  Apple silicon synthetic boot suite passing alongside both reference
+  architectures. Physical trials and actual third-party hypervisor
+  compatibility require separate verification; no physical boot guard
+  may be bypassed to complete a stage.
 - Report blocked or unverified targets explicitly. Emulator results cover
   functional behavior only.
 
@@ -33,9 +38,10 @@ Apply these rules to every task, including follow-up tasks in the same chat.
 
 1. Run checks appropriate to the changes and review the diff. Fix failures
    before committing. Stage only files or hunks belonging to this stage.
-2. After every development stage, run `make test && make utm` yourself from
+2. After every kernel or loader development stage, run
+   `make test && make test-apple-silicon && make utm` yourself from
    the repository root. Fix test failures and rerun the sequence before
-   updating the VMs. Verify both QEMU tests and both disk updates. Leave
+   updating the VMs. Verify all three test suites and both disk updates. Leave
    **Hanza** (ARM64) and **Hanza x86-64** stopped and ready for Play in UTM.
    After display, firmware or VM configuration changes, also check the
    affected UTM displays and shut down the guests with Enter.
