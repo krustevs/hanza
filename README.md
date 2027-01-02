@@ -19,6 +19,10 @@ expected probes. Unexpected faults halt the kernel with **HANZA ACCIDENT**.
 A [hardware timer](docs/interrupts.md) then interrupts a running loop
 eight times. The kernel checks each return and stops the timer.
 
+Hanza is developed with the assistance of AI coding agents, primarily
+OpenAI Codex. The project maintainer determines its direction and approves
+major architectural decisions.
+
 ## Apple silicon boot experiment
 
 Run `make apple-silicon` for a separate ARM64 EFI directory or
