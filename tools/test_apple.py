@@ -25,7 +25,9 @@ FINISH = b"Enter: finish"
 WITNESS = rb"Witness ([0-9a-f]{16})"
 UNSUPPORTED = (1 << 63) | 3
 ABORTED = (1 << 63) | 21
-SCENARIOS = 20  # Through CHANGED, indexed as in apple_parent.c.
+SCENARIOS = 24  # Through CHANGED_PAD, indexed as in apple_parent.c.
+RECHECKS = 2  # Pitch or padding changed after the smoke prompt.
+REPORTS = SCENARIOS - RECHECKS  # The final diagnostic tests Esc.
 
 
 def check(ok, detail):
@@ -155,11 +157,10 @@ def witness(request, data, name, negative):
     request("pmemsave", val=address, size=SCENARIOS * 2 * 56, filename=str(dump))
     records = list(struct.iter_unpack("<7Q", dump.read_bytes()))
     # Two slots per scenario, diagnosis first. No smoke launch for REPORT
-    # and no diagnostic for CHANGED (mutation after the smoke prompt).
-    changed = 2 * (SCENARIOS - 1)
+    # and no diagnostic for the final post-confirmation mutations.
     expected = {0: UNSUPPORTED, 1: UNSUPPORTED} if negative else {
-        **{i: UNSUPPORTED for i in range(2 * SCENARIOS) if i not in (1, changed)},
-        0: 0, changed - 2: ABORTED, changed - 1: ABORTED}
+        **{i: UNSUPPORTED for i in range(2 * SCENARIOS) if i != 1 and (i < 2 * REPORTS or i % 2)},
+        0: 0, 2 * REPORTS - 2: ABORTED, 2 * REPORTS - 1: ABORTED}
     for index, status in expected.items():
         # Actual StartImage status, EBS calls, outstanding page/pool/protocol
         # balances, post-return allocation with files closed and one read-only open.
@@ -189,19 +190,19 @@ def boot(command, name, segment, offsets, disk, reject=None):
                 check(vm.poll() is None and time.monotonic() < deadline, f"Boot failed: {log}")
                 if name == "fallback" and b"start failed: Unsupported" in data.split(FINISH)[-1] and pages:
                     break
-                if re.search(WITNESS, data) and (reject or data.count(PROMPT) == 3):
+                if re.search(WITNESS, data) and (reject or data.count(PROMPT) == RECHECKS + 2):
                     break
                 if data.count(NEXT) + data.count(FINISH) > pages:
                     if not pages and devices:
                         request("screendump", filename=str(BUILD / f"{name}-diag.png"), format="png")
                     pages += 1
-                    if data.count(b"Hanza diagnose.efi") == SCENARIOS - 1:
+                    if data.count(b"Hanza diagnose.efi") == REPORTS:
                         request("send-key", keys=[{"type": "qcode", "data": "esc"}])
                     else:
                         vm.stdin.write(b"\r")
                         vm.stdin.flush()
                 elif data.count(PROMPT) > confirmed:
-                    check(confirmed < 2, f"Unexpected smoke prompt: {log}")
+                    check(confirmed < RECHECKS + 1, f"Unexpected smoke prompt: {log}")
                     if not confirmed:
                         request("send-key", keys=[{"type": "qcode", "data": "x"}])
                         time.sleep(0.35)
@@ -226,7 +227,10 @@ def boot(command, name, segment, offsets, disk, reject=None):
                               b"bounds/overflow=FAIL", b"X2R10G10B10 unsupported",
                               b"EFI reserved=FAIL", b"NO-GO: final checks failed"):
                     check(token in data, f"Missing {token!r}: {log}")
-                reports = [r.split(b"Hanza load.efi")[0] for r in data.split(b"Hanza diagnose.efi")[1:]]
+                pairs = data.split(b"Hanza diagnose.efi")[1:]
+                reports = [r.split(b"Hanza load.efi")[0] for r in pairs]
+                check(len(reports) == REPORTS and all(PROMPT not in r and b"never boots" in r
+                                                       for r in reports), f"Unsafe report: {log}")
                 for index, needles in {
                     0: [b"EFI reserved=PASS", b"mappings=PASS", b"reservation=PASS"],
                     2: [b"code=header.magic offset=0", b"reservation=SKIPPED"],
@@ -242,14 +246,40 @@ def boot(command, name, segment, offsets, disk, reject=None):
                          b"row vs 4*GOP=PASS format=PASS", b"GOP/EFI hits=0",
                          b"gap=300000", b"EFI reserved=FAIL", b"mappings=SKIPPED mode",
                          b"reservation=SKIPPED"],
-                    14: [b"code=prop.padding offset=ff hex depth=3"],
+                    14: [b"FDT nonconforming", b"First prop.padding offset=ff hex depth=3",
+                         b"nonzero padding bytes seen=1", b"DT virt=1", b"reservation=SKIPPED",
+                         b"DT/GOP base=PASS size=PASS dimensions=PASS", b"EFI reserved=PASS",
+                         b"mappings=SKIPPED virtual-profile"],
                     15: [b"stage=config.duplicate"],
                     16: [b"FDT valid", b"canonical17=0", b"reservation=FAIL"],
                     17: [b"FDT unreadable", b"stage=blob EFI-RAM", b"reservation=SKIPPED"],
+                    18: [b"FDT nonconforming", b"DTSpec FAIL: nonzero padding bytes seen=4",
+                         b"First prop.padding offset=77 hex depth=1", b"DT virt=0 j615=1 t8122=1",
+                         b"apple-simple=1", b"DT FB 2880x1800 row bytes=11520 x2r10g10b10",
+                         b"DT stride*height=13c6800 hex vs reg=equal", b"DT memreserve entries=2",
+                         b"DT reserved-memory status=disabled no-map=1 reusable=0 reg-tuples=2",
+                         b"DT reserved-memory status=okay no-map=0 reusable=1 reg-tuples=0",
+                         b"bytes=300000 GOP=partial", b"bytes=13c6800 GOP=exact",
+                         b"row vs 4*GOP=PASS format=PASS", b"mode=FAIL bitmask EFI reserved=FAIL",
+                         b"mappings=SKIPPED mode", b"GOP/EFI hits=0 overlap=0 eligible=0",
+                         b"GOP/EFI gap=13c6800 wrong-type=0 unsafe-attrs=0", b"reservation=SKIPPED"],
+                    19: [b"FDT invalid", b"First prop.padding offset=77 hex depth=1",
+                         b"code=token.missing-end offset=2c8 hex depth=0", b"GOP/EFI hits=0"],
+                    20: [b"FDT nonconforming", b"First node.padding offset=4f hex depth=0",
+                         b"DT virt=1", b"reservation=SKIPPED", b"EFI reserved=PASS",
+                         b"mappings=SKIPPED virtual-profile"],
                 }.items():
                     for needle in needles:
                         check(needle in reports[index], f"Scenario {index} missing {needle!r}: {log}")
-                check(confirmed == 2 and data.count(FINISH) == SCENARIOS - 2 and data.count(NEXT),
+                for index in (14, 18, 19, 20):
+                    loader = pairs[index].partition(b"Hanza load.efi")[2]
+                    check(b"NO-GO | returning" in loader and PROMPT not in loader and
+                          b"never boots | NO-GO" in reports[index], f"Unsafe case {index}: {log}")
+                check(all(s not in reports[19] for s in (b"DT virt=", b"DT FB ", b"DT memreserve",
+                                                         b"DT/GOP", b"DT reserved-memory")),
+                      f"Partial evidence after structural failure: {log}")
+                check(confirmed == RECHECKS + 1 and data.count(FINISH) == REPORTS - 1 and
+                      data.count(b"NO-GO: final checks failed") == RECHECKS and data.count(NEXT),
                       f"Missing confirmation or diagnostic page: {log}")
                 request("screendump", filename=str(BUILD / f"{name}-efi.png"), format="png")
                 request("send-key", keys=[{"type": "qcode", "data": "ret"}])
@@ -270,7 +300,7 @@ def boot(command, name, segment, offsets, disk, reject=None):
             request("quit")
             check(vm.wait(timeout=10) == 0, "QEMU quit failed")
             result = "diagnostic fallback returned" if name == "fallback" else (
-                reject.decode() if reject else f"{2 * SCENARIOS - 2} returns, read-only opens, "
+                reject.decode() if reject else f"{SCENARIOS + REPORTS - 1} returns, read-only opens, "
                 "cancel, recheck, ELF, pixels and masked halt")
             print(f"PASS: QEMU EDK II {name}, EL{el}, {result}", flush=True)
         finally:

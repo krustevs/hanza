@@ -77,10 +77,21 @@ def run(firmware):
                     data = until(b"Esc: return to firmware")
                     require(b"Hanza diagnose.efi | read only | never boots | NO-GO" in data and
                             b"hanza.kernel loaded | ELF + CRC PASS" in data, "Wrong EFI entry")
+                    report = bytearray(data)
                     send(key)
                     while key == b"\r" and b"Enter: next page" in data:
                         data = until(b"Esc: return to firmware")
+                        report.extend(data)
                         send(key)
+                    require(b"ExitBootServices" not in report and b"Hanza load.efi" not in report,
+                            "Unexpected loader prompt")
+                    if key == b"\r":
+                        require(b"Enter: finish" in report and b"EFI map v" in report and
+                                b"DT memory base=" in report and b"DT virt=1" in report,
+                                f"Incomplete QEMU DT walk, see {path}")
+                        if b"FDT nonconforming" in report:
+                            require(b"DTSpec FAIL: nonzero padding bytes seen=" in report and
+                                    b".padding offset=" in report, "Missing DTSpec warning")
                     require(f"Application failed, r = {reason}".encode() in until(b"=> "),
                             f"Unexpected return, see {path}")
                     send(b"echo still-alive\r")

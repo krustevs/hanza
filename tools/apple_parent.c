@@ -6,7 +6,7 @@
 enum scenario {
     REPORT, MISSING, BAD_MAGIC, BAD_SIZE, BAD_PROPERTY, VERSION, INVALID_POINTER,
     SHORT_ROW, WRAPPED, MASK10, NO_OWNER, PITCH, CONFLICT, APPLE_GAP, BAD_PAD, DUPLICATE,
-    FUTURE, SHORT_BLOB, ESCAPE, CHANGED, BOOT
+    FUTURE, SHORT_BLOB, PADDED_GAP, PADDED_END, NODE_PAD, ESCAPE, CHANGED, CHANGED_PAD, BOOT
 };
 
 struct observation {
@@ -173,8 +173,12 @@ static EFI_STATUS locate(EFI_GUID *guid, void *registration, void **out)
     EFI_STATUS status = real->LocateProtocol(guid, registration, out);
     if (!status && guid->a == 0x9042a9de) {
         *out = &sim->graphics;
-        if (test == CHANGED && ++lookups == 2)
-            put32(sim->dt.data + sim->dt.stride, 3328);
+        if (++lookups == 2) {
+            if (test == CHANGED)
+                put32(sim->dt.data + sim->dt.stride, 3328);
+            if (test == CHANGED_PAD)
+                sim->dt.data[sim->dt.compatible + 12 + sizeof("simple-framebuffer")] = 1;
+        }
     }
     return status;
 }
@@ -195,10 +199,19 @@ static void configure(EFI_SYSTEM_TABLE *system)
     } else {
         sim->mode.FrameBufferBase = 0x46200000;
     }
-    if (test == APPLE_GAP)
+    bool padded = test == PADDED_GAP || test == PADDED_END;
+    if (test == APPLE_GAP || padded)
         sim->mode.FrameBufferBase = 1ULL << 42; // Outside guest RAM. Metadata only.
+    if (padded) {
+        sim->mode.FrameBufferSize = 2880 * 1800 * 4;
+        sim->info.HorizontalResolution = sim->info.PixelsPerScanLine = 2880;
+        sim->info.VerticalResolution = 1800;
+    }
     fixture(&sim->dt, sim->mode.FrameBufferBase,
-            test == APPLE_GAP ? APPLE_LIST : test == CONFLICT ? EXTRA_RESERVED : VIRTUAL);
+            padded ? PADDED_BOARD : test == APPLE_GAP ? APPLE_LIST :
+            test == CONFLICT ? EXTRA_RESERVED : VIRTUAL);
+    if (test == PADDED_END)
+        put32(sim->dt.data + sim->dt.strings - 4, 4); // Remove END after all declarations.
     sim->entries[0] = (EFI_CONFIGURATION_TABLE){dt, sim->dt.data};
     child.ConfigurationTable = sim->entries;
     child.NumberOfTableEntries = 1;
@@ -212,6 +225,7 @@ static void configure(EFI_SYSTEM_TABLE *system)
     case SHORT_BLOB: put32(sim->dt.data + 4, 2 * EFI_PAGE_SIZE); break;
     case FUTURE: put32(sim->dt.data + 20, 18); break;
     case BAD_PAD: sim->dt.data[sim->dt.compatible + 12 + sizeof("simple-framebuffer")] = 1; break;
+    case NODE_PAD: sim->dt.data[sim->dt.first_property - 1] = 1; break;
     case DUPLICATE:
         sim->entries[1] = sim->entries[0];
         child.NumberOfTableEntries = 2;
@@ -220,6 +234,8 @@ static void configure(EFI_SYSTEM_TABLE *system)
     case SHORT_ROW: sim->info.PixelsPerScanLine = 799; break;
     case WRAPPED: sim->mode.FrameBufferBase = UINT64_MAX - 3; break;
     case APPLE_GAP:
+    case PADDED_GAP:
+    case PADDED_END:
     case MASK10:
         sim->info.PixelFormat = 2;
         sim->info.PixelInformation[0] = 0x3ff00000;
@@ -299,7 +315,7 @@ EFI_STATUS efi_main(EFI_HANDLE parent, EFI_SYSTEM_TABLE *system)
     bool negative = false;
     for (test = REPORT; test < BOOT; test++) {
         for (unsigned smoke = 0; smoke <= 1; smoke++) {
-            if ((!smoke && test == CHANGED) || (smoke && test == REPORT && !negative))
+            if ((!smoke && test >= CHANGED) || (smoke && test == REPORT && !negative))
                 continue;
             configure(system);
             current = &results[test][smoke];

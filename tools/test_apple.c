@@ -121,8 +121,10 @@ static void trees(void)
     assert(t.ranges[2].kind == RESERVED && t.ranges[2].base == (uintptr_t)fb.pixels);
     assert(!smoke_layout(&t, &fb));
     fixture(&f, (uintptr_t)fb.pixels, VIRTUAL);
-    for (size_t n = 0; n < f.pos; n++)
+    for (size_t n = 0; n < f.pos; n++) {
         assert(parse_fdt(f.data, n, &t) == FDT_INVALID);
+        assert(diagnose_fdt(f.data, n, &t) == FDT_INVALID);
+    }
     assert(parse_fdt(f.data, f.pos, &t) == FDT_OK);
     assert(t.count == 3 && smoke_layout(&t, &fb));
     t.virt = false;
@@ -165,14 +167,51 @@ static void trees(void)
     for (size_t i = 0; i < f.pos; i++) {
         fixture(&f, (uintptr_t)fb.pixels, VIRTUAL);
         f.data[i] ^= 0xff;
-        if (parse_fdt(f.data, f.pos, &t) == FDT_OK)
+        enum fdt_status strict = parse_fdt(f.data, f.pos, &t);
+        bool padding = t.error && (!strcmp(t.error, "node.padding") || !strcmp(t.error, "prop.padding"));
+        enum fdt_status diagnostic = diagnose_fdt(f.data, f.pos, &t);
+        assert(padding ? t.padding.nonzero && diagnostic != FDT_OK : strict == diagnostic);
+        if (diagnostic == FDT_OK)
             (void)smoke_layout(&t, &fb);
+        else
+            assert(!smoke_layout(&t, &fb));
     }
 }
 
 // Optional differential run against the host libfdt. No EFI linkage.
 #ifdef COMPARE_LIBFDT
 extern int fdt_check_full(const void *fdt, size_t bufsize);
+extern int fdt_setprop(void *fdt, int offset, const char *name, const void *value, int len);
+extern int fdt_path_offset(const void *fdt, const char *path);
+extern int fdt_set_name(void *fdt, int offset, const char *name);
+
+static void setters(void)
+{
+    struct fixture f;
+    struct tree t;
+    for (int rename = 0; rename <= 1; rename++) {
+        fixture(&f, 0x46200000, VIRTUAL);
+        if (rename) {
+            int memory = fdt_path_offset(f.data, "/memory@40000000");
+            assert(memory > 0 && !fdt_set_name(f.data, memory, "memory@42"));
+        } else {
+            assert(!fdt_setprop(f.data, 0, "compatible", "test", sizeof("test")));
+        }
+        assert(!fdt_check_full(f.data, f.pos));
+        enum fdt_status status = diagnose_fdt(f.data, f.pos, &t);
+        printf("libfdt %s: nonzero padding bytes=%u first=%x\n",
+               rename ? "set_name" : "setprop", t.padding.nonzero, t.padding.offset);
+        // A libfdt version which zeroes the tail is also a valid producer.
+        if (t.padding.nonzero) {
+            assert(status == FDT_NONCONFORMING);
+            assert(!strcmp(t.padding.first, rename ? "node.padding" : "prop.padding"));
+            size_t first = t.padding.offset;
+            assert(parse_fdt(f.data, f.pos, &t) == FDT_INVALID && t.offset == first);
+        } else {
+            assert(status == FDT_OK && parse_fdt(f.data, f.pos, &t) == FDT_OK);
+        }
+    }
+}
 #endif
 
 static void check_blob(struct fixture *f, size_t n, enum fdt_status status,
@@ -186,10 +225,22 @@ static void check_blob(struct fixture *f, size_t n, enum fdt_status status,
     } else {
         assert(!t.error && status == FDT_OK);
     }
+    unsigned depth = t.depth;
+    enum fdt_status diagnostic = diagnose_fdt(f->data, n, &t);
+    if (error && (!strcmp(error, "node.padding") || !strcmp(error, "prop.padding"))) {
+        assert(diagnostic == FDT_NONCONFORMING && !t.canonical && !t.error);
+        assert(t.padding.nonzero == 1 && t.padding.offset == offset && t.padding.depth == depth);
+        assert(!strcmp(t.padding.first, error));
+    } else {
+        assert(diagnostic == status && !t.padding.nonzero);
+        if (error)
+            assert(!strcmp(t.error, error) && t.offset == offset && t.depth == depth);
+    }
 #ifdef COMPARE_LIBFDT
     int rc = fdt_check_full(f->data, n);
-    printf("%-26s offset=%04zx  fdt_check_full=%d\n", error ? error : "accepted", offset, rc);
-    if (status == FDT_OK)
+    printf("strict=%-22s offset=%04zx diagnostic=%d fdt_check_full=%d\n",
+           error ? error : "accepted", offset, diagnostic, rc);
+    if (diagnostic == FDT_OK || diagnostic == FDT_NONCONFORMING)
         assert(!rc);
 #endif
 }
@@ -253,9 +304,11 @@ static void encodings(void)
         size_t at;
     } bad[] = {
         {0, 0, "header.magic", 0}, {4, FDT_LIMIT + 1, "header.size", 4},
+        {20, 16, "header.version", 20}, {24, 17, "header.compat", 24},
         {8, 73, "struct.offset", 8}, {36, UINT32_MAX, "struct.size", 36},
         {12, 72, "strings.overlap", 12}, {32, UINT32_MAX, "strings.size", 32},
         {16, 44, "reserve.offset", 16}, {16, 80, "reserve.offset-overlap", 16},
+        {16, UINT32_MAX - 7, "reserve.offset", 16}, {12, UINT32_MAX, "strings.offset", 12},
         {60, 1, "range.empty", 56}, {68, 1, "reserve.unterminated", 16},
         {72, 2, "node.unmatched-end", 72}, {72, 9, "token.end", 72},
         {f.first_property + 4, UINT32_MAX, "prop.length", f.first_property + 4},
@@ -267,7 +320,8 @@ static void encodings(void)
     for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
         fixture(&f, (uintptr_t)fb.pixels, VIRTUAL);
         put32(f.data + bad[i].field, bad[i].value);
-        check_blob(&f, f.pos, FDT_INVALID, bad[i].code, bad[i].at);
+        check_blob(&f, f.pos, bad[i].field == 20 || bad[i].field == 24 ?
+                   FDT_UNSUPPORTED : FDT_INVALID, bad[i].code, bad[i].at);
     }
     fixture(&f, (uintptr_t)fb.pixels, VIRTUAL);
     memcpy(f.data + 56, f.data + 40, 16);
@@ -280,6 +334,70 @@ static void encodings(void)
     f.data[pad] = 1;
     check_blob(&f, f.pos, FDT_INVALID, "prop.padding", pad);
     assert(parse_fdt(f.data, f.pos, &t) == FDT_INVALID && t.depth == 3);
+}
+
+static void padded_trees(void)
+{
+    struct fixture f;
+    struct tree t;
+    const uint64_t base = 1ULL << 42;
+    fixture(&f, base, PADDED_BOARD);
+    assert(f.pos <= sizeof(f.data));
+    struct fixture copy = f;
+    for (size_t i = 0; i < f.pos; i++)
+        assert(diagnose_fdt(f.data, i, &t) == FDT_INVALID && !t.padding.nonzero);
+    assert(parse_fdt(f.data, f.pos, &t) == FDT_INVALID && !strcmp(t.error, "prop.padding"));
+    assert(t.offset == 0x77 && t.depth == 1);
+    assert(diagnose_fdt(f.data, f.pos, &t) == FDT_NONCONFORMING && !t.canonical && !t.error);
+    assert(t.padding.nonzero == 4 && t.padding.offset == 0x77 && t.padding.depth == 1);
+    assert(!strcmp(t.padding.first, "prop.padding") && !memcmp(f.data, copy.data, f.pos));
+    assert(t.j615 && t.t8122 && t.chosen && t.active && t.simple && t.fb_list && t.single_reg);
+    assert(t.has_stride && t.has_format && t.stride == 11520 && t.layout == RGB10);
+    assert(t.width == 2880 && t.height == 1800 && t.count == 6 && t.reservations == 2);
+    assert(t.declarations == 4 && t.nodes[0].kind == RAM && t.nodes[0].status == DT_DEFAULT);
+    assert(t.nodes[1].kind == RESERVED && t.nodes[1].status == DT_DISABLED &&
+           t.nodes[1].no_map && t.nodes[1].tuples == 2 && t.nodes[1].first == 3);
+    assert(t.nodes[2].status == DT_OKAY && t.nodes[2].reusable && !t.nodes[2].tuples);
+    assert(t.nodes[3].kind == SCANOUT && t.ranges[5].base == base && t.ranges[5].bytes == 0x13c6800);
+#ifdef COMPARE_LIBFDT
+    assert(!fdt_check_full(f.data, f.pos));
+    puts("PASS: same synthetic 0x77 blob accepted by libfdt, diagnostic only in Hanza");
+#endif
+
+    // The warning survives a later fatal error, but cannot mask or replace it.
+    const struct { size_t field; uint32_t value; const char *code; size_t at; } bad[] = {
+        {0x78, 0xfc, "token.unknown", 0x78},
+        {f.compatible + 4, UINT32_MAX, "prop.length", f.compatible + 4},
+        {f.compatible + 8, UINT32_MAX, "prop.nameoff", f.compatible + 8},
+        {f.status + 4, 8, "prop.string", f.status},
+        {f.status + 12, 0, "prop.string", f.status},
+        {f.stride + 8, 11, "prop.string", f.stride + 4},
+        {f.strings - 4, 4, "token.missing-end", f.strings - 4},
+        {f.strings - 8, 9, "token.end", f.strings - 8},
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        f = copy;
+        put32(f.data + bad[i].field, bad[i].value);
+        assert(diagnose_fdt(f.data, f.pos, &t) == FDT_INVALID && t.padding.offset == 0x77);
+        assert(!t.canonical && t.offset == bad[i].at && !strcmp(t.error, bad[i].code));
+    }
+    f = copy;
+    put32(f.data + f.second_reg + 12, 0);
+    assert(diagnose_fdt(f.data, f.pos, &t) == FDT_UNSUPPORTED && !strcmp(t.error, "range.empty"));
+    assert(t.offset == f.second_reg && t.depth == 3 && t.padding.nonzero == 4);
+    f = copy;
+    memset(f.data + f.second_reg, 0xff, 8);
+    assert(diagnose_fdt(f.data, f.pos, &t) == FDT_UNSUPPORTED && !strcmp(t.error, "range.overflow"));
+    assert(t.offset == f.second_reg);
+    f = copy;
+    memset(f.data + 40, 0xff, 8);
+    check_blob(&f, f.pos, FDT_INVALID, "range.overflow", 40);
+    f = copy;
+    memset(f.data + 0x5c, 1, f.strings - 0x5c);
+    check_blob(&f, f.pos, FDT_INVALID, "node.name", 0x58);
+    f = copy;
+    memmove(f.data + 1, f.data, f.pos);
+    assert(diagnose_fdt(f.data + 1, f.pos, &t) == FDT_INVALID && !strcmp(t.error, "header.alignment"));
 }
 
 static void metadata(void)
@@ -305,6 +423,10 @@ int main(void)
     reservations();
     trees();
     encodings();
+    padded_trees();
+#ifdef COMPARE_LIBFDT
+    setters();
+#endif
     metadata();
     puts("PASS: EL, MMU, granule, AT, framebuffer bounds, masks, EFI reservations and bounded DTB");
 }

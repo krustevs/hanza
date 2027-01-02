@@ -163,20 +163,62 @@ static void descriptors(struct console *c, const struct loader_state *p, const s
 static void tree_status(struct console *c, const struct audit *a)
 {
     static const char *const status[] = {
-        "absent", "unreadable", "invalid", "unsupported", "valid", "SKIPPED"
+        "absent", "unreadable", "invalid", "unsupported", "valid", "SKIPPED", "nonconforming"
     };
     const struct tree *t = &a->tree;
     line(c, "FDT %s base=%x bytes=%u", status[a->fdt], (uint64_t)a->dtb,
          a->header_read ? t->header.total : 0u);
     if (a->header_read && t->error)
         line(c, "FDT code=%s offset=%x hex depth=%u", t->error, (uint64_t)t->offset, t->depth);
-    else if (a->fdt != FDT_OK)
+    else if (a->fdt != FDT_OK && a->fdt != FDT_NONCONFORMING)
         line(c, "FDT stage=%s %s", a->dt_stage, a->dt_access ? a->dt_access : "");
+    if (a->header_read && t->padding.nonzero) {
+        const struct padding_warning *w = &t->padding;
+        line(c, "DTSpec FAIL: nonzero padding bytes seen=%u | parse only", w->nonzero);
+        line(c, "First %s offset=%x hex depth=%u", w->first, (uint64_t)w->offset, w->depth);
+    }
+}
+
+static void tree_regions(struct console *c, const struct audit *a)
+{
+    static const char *const kinds[] = {"memory", "memreserve", "reserved-memory", "framebuffer"};
+    static const char *const statuses[] = {
+        "absent", "default", "okay", "ok", "disabled", "reserved", "fail", "other"
+    };
+    const struct tree *t = &a->tree;
+    line(c, "DT status root=%s chosen=%s reserved-memory=%s", statuses[t->root_status],
+         statuses[t->chosen_status], statuses[t->pool_status]);
+    line(c, "DT memreserve entries=%u | declarations only", t->reservations);
+    // The reservation map precedes all decoded reg tuples. Keep each node
+    // with its own status, including children without a fixed address.
+    for (unsigned group = 0; group <= t->declarations && !c->status; group++) {
+        unsigned first = 0, count = t->reservations;
+        if (group) {
+            const struct declaration *d = &t->nodes[group - 1];
+            first = d->first;
+            count = d->tuples;
+            line(c, "DT %s status=%s no-map=%u reusable=%u reg-tuples=%u", kinds[d->kind],
+                 statuses[d->status], (unsigned)d->no_map, (unsigned)d->reusable, count);
+        }
+        for (unsigned i = first; i < first + count; i++) {
+            const struct region *r = &t->ranges[i];
+            const char *relation = "SKIPPED";
+            if (a->reserved != SKIPPED) {
+                uint64_t base = (uintptr_t)a->fb.pixels, end = base + a->fb.bytes;
+                if (r->base == base && r->bytes == a->fb.bytes)
+                    relation = "exact";
+                else if (r->base <= base && r->base + r->bytes >= end)
+                    relation = "covers";
+                else
+                    relation = r->base < end && base < r->base + r->bytes ? "partial" : "none";
+            }
+            line(c, "DT %s base=%x bytes=%x GOP=%s", kinds[r->kind], r->base, r->bytes, relation);
+        }
+    }
 }
 
 static void tree_report(struct console *c, const struct audit *a)
 {
-    static const char *const kinds[] = {"memory", "memreserve", "reserved-memory", "framebuffer"};
     static const char *const formats[] = {"unknown", "x8r8g8b8", "x8b8g8r8", "x2r10g10b10"};
     const struct tree *t = &a->tree;
     if (a->header_read && t->header.total) {
@@ -186,7 +228,7 @@ static void tree_report(struct console *c, const struct audit *a)
         line(c, "DTB hex struct=%x+%x strings=%x+%x", (uint64_t)h->structure,
              (uint64_t)h->bytes, (uint64_t)h->names, (uint64_t)h->strings);
     }
-    if (a->fdt != FDT_OK)
+    if (a->fdt != FDT_OK && a->fdt != FDT_NONCONFORMING)
         return;
     line(c, "DT virt=%u j615=%u t8122=%u canonical17=%u ambiguous=%u", (unsigned)t->virt,
          (unsigned)t->j615, (unsigned)t->t8122, (unsigned)t->canonical, (unsigned)t->ambiguous);
@@ -199,9 +241,18 @@ static void tree_report(struct console *c, const struct audit *a)
     }
     line(c, "DT framebuffer nodes=%u", t->frames);
     if (t->frames == 1) {
-        line(c, "DT %s simple=%u active=%u single-reg=%u", t->chosen ? "/chosen" : "/",
-             (unsigned)t->simple, (unsigned)t->active, (unsigned)t->single_reg);
-        line(c, "DT FB %ux%u row bytes=%u %s", t->width, t->height, t->stride, formats[t->layout]);
+        line(c, "DT %s simple=%u active=%u single-reg=%u apple-simple=%u", t->chosen ? "/chosen" : "/",
+             (unsigned)t->simple, (unsigned)t->active, (unsigned)t->single_reg, (unsigned)t->apple_simple);
+        const char *format = t->has_format ? formats[t->layout] : "format-absent";
+        if (t->has_stride)
+            line(c, "DT FB %ux%u row bytes=%u %s", t->width, t->height, t->stride, format);
+        else
+            line(c, "DT FB %ux%u row bytes=absent %s", t->width, t->height, format);
+        if (scanout && t->single_reg && t->stride && t->height) {
+            uint64_t extent = (uint64_t)t->stride * t->height;
+            line(c, "DT stride*height=%x hex vs reg=%s", extent,
+                 extent == scanout->bytes ? "equal" : extent < scanout->bytes ? "smaller" : "larger");
+        }
     }
     // Compare declarations only. This never counts as validation of physical pitch.
     if (a->reserved != SKIPPED && t->frames == 1 && scanout && t->simple &&
@@ -216,20 +267,7 @@ static void tree_report(struct console *c, const struct audit *a)
     } else {
         line(c, "DT/GOP comparison SKIPPED");
     }
-    for (size_t i = 0; i < t->count; i++) {
-        const struct region *r = &t->ranges[i];
-        const char *relation = "SKIPPED";
-        if (a->reserved != SKIPPED) {
-            uint64_t base = (uintptr_t)fb->pixels, end = base + fb->bytes;
-            if (r->base == base && r->bytes == fb->bytes)
-                relation = "exact";
-            else if (r->base <= base && r->base + r->bytes >= end)
-                relation = "covers";
-            else
-                relation = r->base < end && base < r->base + r->bytes ? "partial" : "none";
-        }
-        line(c, "DT %s base=%x bytes=%x GOP=%s", kinds[r->kind], r->base, r->bytes, relation);
-    }
+    tree_regions(c, a);
 }
 
 EFI_STATUS apple_report(const struct loader_state *p, const struct audit *a,

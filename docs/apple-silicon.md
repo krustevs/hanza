@@ -2,8 +2,8 @@
 
 🇺🇸 **English** / [🇷🇺 Русский](apple-silicon.ru.md)
 
-**The first physical diagnostic ran. Physical kernel entry remains NO-GO.**
-On 2 January 2027 at 16:03 MSK, `diagnose.efi` ran on a
+**Two physical diagnostics ran. Physical kernel entry remains NO-GO.**
+On 2 January 2027 at 16:03 and 20:38 MSK, `diagnose.efi` ran on a
 [15-inch MacBook Air M3](https://support.apple.com/en-us/102869).
 Only the diagnostic ran. [ADR-0004](adr/0004-apple-silicon-boot.md)
 keeps m1n1 and U-Boot temporary. The future native loader must take
@@ -40,6 +40,33 @@ access checks passed and the parser rejected the blob. The transcript
 cannot identify the field or establish tree corruption. The recorded
 status 3 means EFI_UNSUPPORTED. The explicit cancellation branch returns
 21 (EFI_ABORTED). How the physical console delivered Esc remains open.
+
+## What the second run established
+
+The operator used the same Mac and UEFI-only U-Boot, the verified symbolic
+load address, `fatload` and `bootefi`. Only the manual diagnostic on the
+separate ESP changed to the [stage 14 build](https://github.com/krustevs/hanza/tree/eb673950c44b3f36eb08ffac290286658d210463).
+The kernel and m1n1 stayed unchanged. Two private console photos show
+NO-GO. CPU, ELF and CRC passed again. GOP geometry, bounds, format and
+masks matched the first run. The report now isolates the first DTB
+failure and quantifies EFI coverage independently of pixel format.
+
+| Evidence at 20:38 | Observed value |
+| --- | --- |
+| DTB | Type 9, attribute 8, 0x1f pages at `0x103d81a2000`, 114688 bytes, version 17/16 |
+| DTB offsets and sizes in hex | reserve `28`, structure `58+1a738`, strings `1a790+a5d` |
+| First parser failure | `prop.padding` at byte `0x77` from the start of the blob, depth 1 |
+| EFI map | PASS, v1, 31 × 40 bytes. Data type 2, ELF type 1, GOP interface type 3 |
+| GOP/EFI | 0 hits, 0 overlap, 0 eligible, gap `0x13c6800` (entire aperture), wrong-type 0, unsafe-attrs 0. Nearest lower descriptor ended at `0x103dd554000` exclusive |
+| Checks | Mode FAIL (bitmask), EFI reserved FAIL. Loader map, mappings and virtual layout SKIPPED |
+
+The first failure establishes at least one nonzero alignment byte in a
+root property. The property, writer and rest of the live tree are unknown.
+The map contains no descriptor for any pixel byte. That gap grants no
+access and leaves other reservation mechanisms open. The kernel never ran.
+The operator returned to macOS and verified Macintosh HD as default,
+SIP, FileVault, unchanged partitioning and an unmounted ESP. No second
+firmware return code is inferred. Stage 15 has only run off hardware.
 
 ## Build without a device
 
@@ -94,8 +121,21 @@ what happens next and may retry the fallback.
   counts intersecting descriptors, `overlap` counts all covered bytes,
   `eligible` counts type 0 bytes passing the attribute filter and `gap` counts uncovered bytes.
   These byte counts are hex. With zero hits, look for the closest map
-  boundaries. Loader checks and AT probes retain their prerequisites.
-  DT/GOP comparisons only compare reported values.
+  boundaries. In the diagnostic, video translation checks also require
+  the virtual layout to pass. DT/GOP compares reported values only.
+- `FDT nonconforming` means the diagnostic reached the exact final END
+  after finding nonzero padding. `DTSpec FAIL` counts individual nonzero
+  bytes and identifies the first kind, hex offset and depth. If a later
+  check fails, the count covers only bytes seen so far. Record the
+  separate fatal `code` as well. Only a complete walk yields declarations.
+- In the DT report, `absent` means no such node, `default` means no
+  status property and `other` means an unrecognized status. `apple-simple`
+  and `simple` identify the Apple and generic compatible strings.
+  Check each node's status, no-map, reusable and tuple count alongside
+  its ranges. Zero tuples means no static reg. Relations to GOP include
+  disabled declarations. The stride product is compared to the reg size
+  in bytes. Neither a match nor an exclusion from RAM proves ownership,
+  actual display pitch or an accessible mapping after ExitBootServices.
 - `stage` identifies a missing or unsafe EFI input. `EFI-RAM` means the
   single-descriptor test failed and `AT-read` means the subsequent
   translation check failed. After a readable header, record version,
@@ -143,9 +183,9 @@ a device owns a particular range. This build has **no physical profile**.
    whole blob, require a suitable EFI RAM descriptor covering that span
    and check readable normal identity mappings page by page. EFI service
    interfaces and the system table are trusted. The [parser](../boot/uefi/fdt.c)
-   limits input to 2 MiB, 32 levels, 127-byte property names and 64 reported
-   ranges. It checks block order, offsets, tokens, strings, cells, extent
-   arithmetic and termination. It reports supported root memory,
+   limits input to 2 MiB, 32 levels, 127-byte property names, 64 reported
+   nodes and 64 ranges. It checks block order, offsets, tokens, strings,
+   cells, extent arithmetic and termination. It reports supported root memory,
    reservation map, reserved-memory and simple framebuffer data.
    Unreadable, missing, malformed, unsupported or ambiguous evidence blocks
    handoff. DT never supplies allocatable memory.
@@ -205,8 +245,10 @@ read for this audit. The source paths below describe a candidate chain.
    has two address and two size cells under chosen and a disabled
    framebuffer with `apple,simple-framebuffer` followed by `simple-framebuffer`.
    The public 63584-byte J615 blob still has zero-sized placeholders.
-   Local libfdt accepts its structure. Hanza stops at `range.empty`.
-   It is an input to firmware, distinct from the EFI copy.
+   Local libfdt accepts its structure. Both Hanza readers stop at
+   `range.empty` at `0xdcc8`, depth 3, in the disabled framebuffer's reg.
+   The static isp-heap placeholder is also empty. [m1n1 can populate it](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/kboot.c#L2280-L2343).
+   This input cannot predict the next failure in the EFI copy.
 2. [m1n1](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/kboot.c#L69-L106)
    can shift the base and reduce height for an obscured display.
    [dt_set_fb](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/kboot.c#L180-L243)
@@ -239,14 +281,35 @@ read for this audit. The source paths below describe a candidate chain.
    pages, applies fixups and installs the configuration table. The
    [size adjustment](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/boot/fdt_support.c#L747-L793)
    can leave the total smaller than the allocation. The 28-page DTB
-   inside 31 pages is plausible. Its contents remain unknown.
+   inside 31 pages is plausible. The live payload remains unknown.
+
+### How the EFI gap could arise
+
+The [Apple board code](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/arch/arm/mach-apple/board.c#L980-L988)
+obtains RAM banks from DT. The default [LMB path](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/lib/lmb.c)
+adds those banks and can [notify EFI](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/lib/efi_loader/efi_memory.c#L920-L944).
+An aperture excluded from those banks can still have a board mapping.
+[Video allocation](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/drivers/video/video-uclass.c#L103-L152)
+can skip allocation for an existing base. The [framebuffer reservation helper](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/boot/fdt_support.c#L2123-L2138)
+uses the video allocation interval and skips an empty interval.
+The [video driver](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/drivers/video/video-uclass.c#L644-L650)
+can retain a nonzero line length even when GOP reports the width.
+These are possible mechanisms. The photos cannot establish which applied.
+
+Compare every memory, memreserve and reserved-memory range with GOP.
+If all miss, that supports the exclusion hypothesis. If a static reservation
+covers pixels while EFI misses them, investigate the discrepancy.
+[DTSpec's UEFI rules](https://github.com/devicetree-org/devicetree-specification/blob/v0.4/source/chapter3-devicenodes.rst)
+give GetMemoryMap authority over system RAM. Static reservations and
+[reservation map entries](https://github.com/devicetree-org/devicetree-specification/blob/v0.4/source/chapter5-flattened-format.rst#L239-L247)
+must also appear in EFI. Neither outcome changes the guard.
 
 ## Parser evidence and reproduction
 
 [DTSpec 0.4 §2.3.1](https://github.com/devicetree-org/devicetree-specification/blob/v0.4/source/chapter2-devicetree-basics.rst)
 defines compatible as a string list. The original equality test missed
 the fallback entry. The corrected parser checks bounded, nonempty list
-members. This fixes identification and does not explain `invalid`.
+members. Stage 14 identified the first actual rejection separately.
 
 [Chapter 5](https://github.com/devicetree-org/devicetree-specification/blob/v0.4/source/chapter5-flattened-format.rst)
 recommends block order, allows free space and requires a final END exactly
@@ -260,23 +323,46 @@ and END. Properties precede children. Empty properties are allowed.
 Only one or two cells per address and size are decoded for reported
 ranges. Missing, translated or ambiguous evidence cannot admit a boot.
 
-A host comparison with libfdt 1.8.1 and ASan/UBSan accepted gaps, lists,
-NOPs and reordered disjoint blocks in both readers. Both rejected
-truncation and a missing END. `fdt_check_full` also accepted some bad
-inputs, including nonzero token padding, overlapping strings and an
-early END. Hanza keeps rejecting those. The [libfdt setters](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/scripts/dtc/libfdt/fdt_rw.c#L235-L289)
-copy the value or name without necessarily clearing its rounded tail.
-The same applies to [m1n1's copy](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/libfdt/fdt_rw.c#L235-L289).
-Padding is one hypothesis to test on the Mac. No libfdt code enters EFI.
+[DTSpec §5.4.1](https://github.com/devicetree-org/devicetree-specification/blob/v0.4/source/chapter5-flattened-format.rst#L266-L315)
+requires zero padding after node names and property values. The
+[U-Boot](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/scripts/dtc/libfdt/fdt_rw.c#L185-L299)
+and [m1n1](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/libfdt/fdt_rw.c#L183-L289)
+libfdt setters can resize rounded storage and copy just the value or
+terminated name. Their readers round the next offset ([U-Boot](https://github.com/AsahiLinux/u-boot/blob/asahi-v2026.07-3/scripts/dtc/libfdt/fdt.c#L163-L222),
+[m1n1](https://github.com/AsahiLinux/m1n1/blob/809541515659bf4e504807fd72bc0a539be5eee7/src/libfdt/fdt.c)).
+With host libfdt 1.8.1, shortening a property left three nonzero bytes
+and renaming a node left two. This reproduces a mechanism without
+identifying the writer on the Mac. No libfdt code enters EFI.
+
+Stage 15 uses one bounded walk. Only `diagnose_fdt` can continue across
+the 0–3 alignment bytes after an in-bounds name including its NUL or a
+checked value length. It never edits the input or searches for a later
+token. Only a complete walk with a warning returns `FDT_NONCONFORMING`.
+It cannot set the canonical flag or pass the virtual layout check.
+`load.efi` uses strict `parse_fdt` at entry and on every final map.
+
+Host tests under ASan/UBSan feed the same bytes to both profiles and
+`fdt_check_full`. Gaps, lists, NOPs and disjoint reordered blocks pass
+structural checks. Truncation and missing END fail. Hanza rejects
+overlapping blocks and early END even where libfdt accepts them.
+The synthetic board recreates the first offset and depth with an
+invented property, four nonzero bytes, a simulated 11520-byte stride,
+two memreserve entries and a disabled partial overlap. No live DTB was used.
 
 The [test parent](../tools/apple_parent.c) restricts file access on
 return paths to one read-only kernel open and checks both closes. Each
-EL exercises 38 returns including a simulated 10-bit GOP outside guest
-RAM, a short EFI span, duplicate DTB, future version and bad padding.
+EL exercises 45 returns with zero intercepted exit calls. A 10-bit GOP
+outside guest RAM has zero EFI hits even with matching DT geometry.
+Removing END after the warning suppresses all ranges and reports
+`token.missing-end` at `0x2c8`. A virtual match with bad node or property
+padding fails before confirmation. Introducing bad padding or changing
+pitch after Enter also prevents exit. The separate valid smoke still boots.
+
 The [optional U-Boot test](../tools/test_apple_uboot.py) runs the real
 diagnostic with `fatload nvme 0:4` and `bootefi` on a disposable read-only
 image with only the diagnostic and kernel. Debian QEMU ARM64 U-Boot
-2026.10-rc5-1 on TCG EL2 reported no GOP and `prop.padding` at 0x83.
+2026.10-rc5-1 on TCG EL2 reported no GOP, 17 nonzero bytes, first
+`prop.padding` at `0x83`, and completed the walk with one RAM tuple.
 Enter returned 3 and Esc 21. Both prompts responded. This firmware tried
 and failed to persist its own EFI variables before starting the app.
 The diagnostic makes no such request. This is separate from Asahi.
@@ -293,13 +379,14 @@ build/apple-silicon/compare
 python3 -B tools/test_apple_uboot.py /path/to/qemu_arm64/u-boot.bin
 ```
 
-## Proposed repeat diagnostic
+## Proposed third diagnostic
 
 Local build fingerprints (SHA-256). Toolchains and local artwork can
 change them. The last two rows form the original pair.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
+| Stage 15 diagnose.efi | 26624 | `398a436e3388e9c770a268635463fbc0c8764dcfd3663de64cbd95056bb9be73` |
 | Stage 14 diagnose.efi | 23552 | `0cb8e660aeaba0d712529bb6fc312aa7d273a8e2f4e988eb2a074b008fbcbb29` |
 | First diagnose.efi | 17920 | `735a5cc2c7d7465eee82f9a2fd6b1e62e998de5b91b0268f443ff391ad6d0e7e` |
 | Unchanged hanza.kernel | 4128 | `a6df3b9ce7bf719784bf517fafcddd787cd8918262b49ce0bfd45ac2bb82ab51` |
@@ -312,8 +399,11 @@ change them. The last two rows form the original pair.
    bridge and policy untouched. Confirm the volume independently before
    using the previously verified manual entry. Never assume device numbers
    or addresses persist.
-3. Record every page privately, including the first error code, offset,
-   DTB header, DT/GOP comparisons where available, descriptor intersections
-   and skip reasons. Finish with Enter or cancel with Esc. Record the
-   actual return, confirm the prompt and normal macOS default boot.
+3. Use only the diagnostic with the verified symbolic address and
+   `fatload` / `bootefi` without a DT argument. Record every page privately.
+   Capture the padding count, first offset and depth, any later fatal code
+   and offset, header, compatible flags, node statuses, reg, row bytes,
+   format, reservations, GOP/EFI hits, gaps and skip reasons. Do not probe
+   addresses or export a raw tree. Finish with Enter or cancel with Esc.
+   Record the actual return, confirm the prompt and normal macOS default boot.
    Stop here even if every comparison passes. No physical handoff is approved.

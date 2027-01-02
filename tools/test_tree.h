@@ -7,7 +7,7 @@
 
 struct fixture {
     uint8_t data[1024];
-    size_t pos, first_property, stride, frame, strings, compatible;
+    size_t pos, first_property, stride, frame, strings, compatible, status, second_reg;
 };
 
 static void put32(uint8_t *p, uint32_t n)
@@ -50,7 +50,7 @@ static void scalar(struct fixture *f, unsigned offset, unsigned n)
     emit(f, n);
 }
 
-enum fixture_kind { VIRTUAL, EXTRA_RESERVED, APPLE_LIST, FB_LIST };
+enum fixture_kind { VIRTUAL, EXTRA_RESERVED, APPLE_LIST, FB_LIST, PADDED_BOARD };
 
 static void string_prop(struct fixture *f, unsigned offset, const char *s, size_t bytes)
 {
@@ -63,20 +63,35 @@ static void string_prop(struct fixture *f, unsigned offset, const char *s, size_
 
 static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
 {
-    static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0width\0height\0stride\0format\0ranges";
+    static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0width\0height\0stride\0"
+                                "format\0ranges\0status\0no-map\0reusable\0model";
+    int padded = kind == PADDED_BOARD, apple = kind == APPLE_LIST || padded;
+    uint64_t reserved = padded ? 0x41000000 : base;
     f->pos = 40;
-    emit(f, base >> 32);
-    emit(f, base);
+    emit(f, reserved >> 32);
+    emit(f, reserved);
     emit(f, 0);
     emit(f, 0x300000);
+    if (padded) {
+        emit(f, 0);
+        emit(f, 0x42000000);
+        emit(f, 0);
+        emit(f, 0x10000);
+    }
     for (unsigned i = 0; i < 4; i++)
         emit(f, 0);
+    size_t structure = f->pos;
     begin(f, "");
     f->first_property = f->pos;
+    if (padded) {
+        // Recreate the offset and depth only. The physical property is unknown.
+        string_prop(f, 99, "test-board", sizeof("test-board"));
+        f->data[f->pos - 1] = 0x5a;
+    }
     scalar(f, 0, 2);
     scalar(f, 15, 2);
     static const char board[] = "apple,j615\0apple,t8122\0apple,arm-platform";
-    if (kind == APPLE_LIST)
+    if (apple)
         string_prop(f, 27, board, sizeof(board));
     else
         string_prop(f, 27, "linux,dummy-virt", sizeof("linux,dummy-virt"));
@@ -87,22 +102,41 @@ static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
     emit(f, 0);
     emit(f, 0x20000000);
     emit(f, 2);
-    if (kind == EXTRA_RESERVED) {
+    if (kind == EXTRA_RESERVED || padded) {
         begin(f, "reserved-memory");
         scalar(f, 0, 2);
         scalar(f, 15, 2);
         prop(f, 69, 0);
-        begin(f, "display");
-        prop(f, 38, 16);
+        begin(f, padded ? "pool" : "display");
+        if (padded) {
+            f->data[f->pos - 3] = 1;
+            f->data[f->pos - 1] = 2;
+            f->status = f->pos;
+            string_prop(f, 76, "disabled", sizeof("disabled"));
+            f->data[f->pos - 2] = 3;
+            prop(f, 83, 0);
+        }
+        prop(f, 38, padded ? 32 : 16);
         emit(f, base >> 32);
         emit(f, base);
         emit(f, 0);
         emit(f, 0x300000);
+        if (padded) {
+            f->second_reg = f->pos;
+            emit(f, 0);
+            emit(f, 0x44000000);
+            emit(f, 0);
+            emit(f, 0x2000);
+            emit(f, 2);
+            begin(f, "dynamic");
+            string_prop(f, 76, "okay", sizeof("okay"));
+            prop(f, 90, 0);
+        }
         emit(f, 2);
         emit(f, 2);
     }
     begin(f, "chosen");
-    if (kind == APPLE_LIST) {
+    if (apple) {
         scalar(f, 0, 2);
         scalar(f, 15, 2);
         prop(f, 69, 0);
@@ -110,7 +144,7 @@ static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
     begin(f, "framebuffer");
     f->compatible = f->pos;
     static const char list[] = "apple,simple-framebuffer\0simple-framebuffer";
-    if (kind == APPLE_LIST || kind == FB_LIST)
+    if (apple || kind == FB_LIST)
         string_prop(f, 27, list, sizeof(list));
     else
         string_prop(f, 27, "simple-framebuffer", sizeof("simple-framebuffer"));
@@ -119,12 +153,12 @@ static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
     emit(f, base >> 32);
     emit(f, base);
     emit(f, 0);
-    emit(f, 0x300000);
-    scalar(f, 42, 800);
-    scalar(f, 48, 600);
-    scalar(f, 55, 3200);
+    emit(f, padded ? 2880 * 1800 * 4 : 0x300000);
+    scalar(f, 42, padded ? 2880 : 800);
+    scalar(f, 48, padded ? 1800 : 600);
+    scalar(f, 55, padded ? 2880 * 4 : 3200);
     f->stride = f->pos - 4;
-    if (kind == APPLE_LIST)
+    if (apple)
         string_prop(f, 62, "x2r10g10b10", sizeof("x2r10g10b10"));
     else
         string_prop(f, 62, "x8r8g8b8", sizeof("x8r8g8b8"));
@@ -137,14 +171,14 @@ static void fixture(struct fixture *f, uint64_t base, enum fixture_kind kind)
         f->data[f->pos++] = names[i];
     put32(f->data, 0xd00dfeed);
     put32(f->data + 4, f->pos);
-    put32(f->data + 8, 72);
+    put32(f->data + 8, structure);
     put32(f->data + 12, f->strings);
     put32(f->data + 16, 40);
     put32(f->data + 20, 17);
     put32(f->data + 24, 16);
     put32(f->data + 28, 0);
     put32(f->data + 32, sizeof(names));
-    put32(f->data + 36, f->strings - 72);
+    put32(f->data + 36, f->strings - structure);
 }
 
 #endif

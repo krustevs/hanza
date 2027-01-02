@@ -1,5 +1,7 @@
 #include "fdt.h"
 
+_Static_assert(FDT_RANGES <= UINT8_MAX, "Declaration indices must fit in one byte");
+
 static uint32_t word(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -21,9 +23,13 @@ enum fdt_status read_fdt_header(const uint8_t *p, size_t available, struct tree 
 {
     t->error = NULL;
     t->depth = t->offset = 0;
+    t->padding = (struct padding_warning){0};
+    t->canonical = false;
     t->header = (struct fdt_header){0};
     if (!p || available < FDT_HEADER)
         return reject(t, FDT_INVALID, "header.short", 0);
+    if ((uintptr_t)p % 8)
+        return reject(t, FDT_INVALID, "header.alignment", 0);
     if (word(p) != 0xd00dfeed)
         return reject(t, FDT_INVALID, "header.magic", 0);
     t->header = (struct fdt_header){
@@ -70,15 +76,38 @@ static const char *add(struct tree *t, enum region_kind kind, uint64_t base, uin
 }
 
 enum role { ROOT, CHOSEN, POOL, CHILD, MEMORY, FRAMEBUFFER, OTHER };
+enum field { ADDRESS, SIZE, REG, COMPATIBLE, STATUS, RANGES, NO_MAP, REUSABLE,
+             FORMAT, WIDTH, HEIGHT, STRIDE, FIELD_COUNT };
 struct node {
     enum role role;
     unsigned address, size, seen;
-    bool children, inactive, simple, translated, restricted;
+    enum node_status status;
+    bool children, simple, apple_simple, translated, no_map, reusable;
     const uint8_t *reg;
     size_t length;
     uint32_t width, height, stride;
     enum pixel_layout layout;
 };
+
+static bool enabled(const struct node *node)
+{
+    return node->status == DT_DEFAULT || node->status == DT_OKAY || node->status == DT_OK;
+}
+
+static enum node_status node_status(const uint8_t *p, size_t n)
+{
+    if (string(p, n, "okay"))
+        return DT_OKAY;
+    if (string(p, n, "ok"))
+        return DT_OK;
+    if (string(p, n, "disabled"))
+        return DT_DISABLED;
+    if (string(p, n, "reserved"))
+        return DT_RESERVED;
+    if (string(p, n, "fail"))
+        return DT_FAIL;
+    return DT_OTHER;
+}
 
 static const char *property(struct tree *t, struct node *node, const uint8_t *name, size_t len,
                             const uint8_t *p, size_t n)
@@ -88,8 +117,6 @@ static const char *property(struct tree *t, struct node *node, const uint8_t *na
     if (node->role == OTHER)
         return NULL;
 
-    enum field { ADDRESS, SIZE, REG, COMPATIBLE, STATUS, RANGES, NO_MAP, REUSABLE,
-                 FORMAT, WIDTH, HEIGHT, STRIDE, FIELD_COUNT };
     static const char *const keys[] = {
         "#address-cells", "#size-cells", "reg", "compatible", "status", "ranges",
         "no-map", "reusable", "format", "width", "height", "stride"
@@ -104,6 +131,15 @@ static const char *property(struct tree *t, struct node *node, const uint8_t *na
     node->seen |= 1u << key;
     if ((key == ADDRESS || key == SIZE || key >= WIDTH) && n != 4)
         return "prop.scalar-size";
+    if (key == STATUS || key == FORMAT) {
+        if (n < 2 || p[n - 1])
+            return "prop.string";
+        for (size_t i = 0; i < n - 1; i++)
+            if (!p[i])
+                return "prop.string";
+    }
+    if ((key == NO_MAP || key == REUSABLE) && n)
+        return "prop.flag-size";
     switch (key) {
     case ADDRESS: node->address = word(p); break;
     case SIZE: node->size = word(p); break;
@@ -130,19 +166,18 @@ static const char *property(struct tree *t, struct node *node, const uint8_t *na
                 t->j615 |= match(p + start, length, "apple,j615", false);
                 t->t8122 |= match(p + start, length, "apple,t8122", false);
             }
-            if (node->role == FRAMEBUFFER &&
-                match(p + start, length, "simple-framebuffer", false))
-                node->simple = true;
+            if (node->role == FRAMEBUFFER) {
+                node->simple |= match(p + start, length, "simple-framebuffer", false);
+                node->apple_simple |= match(p + start, length, "apple,simple-framebuffer", false);
+            }
         }
         if (node->simple && !string(p, n, "simple-framebuffer"))
             t->fb_list = true;
         break;
-    case STATUS:
-        node->inactive = !string(p, n, "okay") && !string(p, n, "ok");
-        break;
+    case STATUS: node->status = node_status(p, n); break;
     case RANGES: node->translated = n != 0; break;
-    case NO_MAP:
-    case REUSABLE: node->restricted = true; break;
+    case NO_MAP: node->no_map = true; break;
+    case REUSABLE: node->reusable = true; break;
     case FORMAT:
         if (string(p, n, "x8r8g8b8"))
             node->layout = BGRX;
@@ -175,26 +210,46 @@ static enum role role(const struct node *parent, const uint8_t *p, size_t n)
     return OTHER;
 }
 
-static const char *finish(struct tree *t, const struct node *node, const struct node *parent)
+static const char *finish(struct tree *t, const struct node *node, const struct node *parent,
+                          size_t *bad_tuple)
 {
     if (node->role == OTHER)
         return NULL;
     if (node->role == POOL && (node->address != parent->address || node->size != parent->size))
         t->ambiguous = true;
-    if (node->inactive || node->translated || node->restricted)
+    if (!enabled(node) || node->translated || node->no_map || node->reusable)
         t->ambiguous = true;
-    if (node->role == ROOT || node->role == POOL || node->role == CHOSEN)
+    switch (node->role) {
+    case ROOT:
+        t->root_status = node->status;
+        t->active &= enabled(node);
         return NULL;
+    case POOL: t->pool_status = node->status; return NULL;
+    case CHOSEN: t->chosen_status = node->status; return NULL;
+    default: break;
+    }
     unsigned a = parent->address, s = parent->size;
     if (a < 1 || a > 2 || s < 1 || s > 2 || parent->translated)
         return "reg.cells-or-translation";
     size_t stride = (a + s) * 4;
+    enum region_kind kind = node->role == MEMORY ? RAM : node->role == CHILD ? RESERVED : SCANOUT;
+    if (t->declarations == FDT_RANGES)
+        return "limit.nodes";
+    struct declaration *d = &t->nodes[t->declarations++];
+    *d = (struct declaration){kind, node->status, t->count, 0, node->no_map, node->reusable};
     if (node->role == FRAMEBUFFER) {
         t->frames++;
         t->simple = node->simple;
+        t->apple_simple = node->apple_simple;
         t->chosen = parent->role == CHOSEN;
-        t->active = !node->inactive && !parent->inactive && !node->restricted;
+        t->active = enabled(node) && enabled(parent) && !node->no_map && !node->reusable;
         t->single_reg = node->length == stride;
+        t->width = node->width;
+        t->height = node->height;
+        t->stride = node->stride;
+        t->layout = node->layout;
+        t->has_stride = node->seen & (1u << STRIDE);
+        t->has_format = node->seen & (1u << FORMAT);
     }
     if (!node->reg) {
         t->ambiguous = true; // Includes dynamically allocated reserved-memory nodes.
@@ -202,30 +257,30 @@ static const char *finish(struct tree *t, const struct node *node, const struct 
     }
     if (!node->length || node->length % stride)
         return "reg.length";
-    enum region_kind kind = node->role == MEMORY ? RAM : RESERVED;
-    if (node->role == FRAMEBUFFER) {
-        kind = SCANOUT;
-        if (!node->simple || node->length != stride)
-            t->ambiguous = true;
-        t->width = node->width;
-        t->height = node->height;
-        t->stride = node->stride;
-        t->layout = node->layout;
-    }
+    if (node->role == FRAMEBUFFER && (!node->simple || node->length != stride))
+        t->ambiguous = true;
     for (size_t i = 0; i < node->length; i += stride) {
         const uint8_t *p = node->reg + i;
         const char *error = add(t, kind, cells(p, a), cells(p + 4 * a, s));
-        if (error)
+        if (error) {
+            *bad_tuple = i;
             return error;
+        }
+        d->tuples++;
     }
     return NULL;
 }
 
-enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
+enum profile { STRICT, DIAGNOSTIC };
+
+static enum fdt_status walk(const uint8_t *p, size_t available, struct tree *t, enum profile profile)
 {
     t->count = t->frames = 0;
-    t->virt = t->ambiguous = t->canonical = t->j615 = t->t8122 = false;
+    t->declarations = t->reservations = 0;
+    t->root_status = t->chosen_status = t->pool_status = DT_ABSENT;
+    t->virt = t->ambiguous = t->j615 = t->t8122 = false;
     t->fb_list = t->chosen = t->simple = t->active = t->single_reg = false;
+    t->apple_simple = t->has_stride = t->has_format = false;
     t->width = t->height = t->stride = 0;
     t->layout = UNKNOWN_PIXEL;
     enum fdt_status status = read_fdt_header(p, available, t);
@@ -262,7 +317,7 @@ enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
     size_t limit = pos > reserve ? pos : total;
     if (strings && names > reserve && names < limit)
         limit = names;
-    t->canonical = h->version == 17 && reserve < pos && end <= names;
+    bool canonical = h->version == 17 && reserve < pos && end <= names;
     if (strings && p[names_end - 1])
         return reject(t, FDT_INVALID, "strings.tail", names_end - 1);
     for (;;) {
@@ -278,6 +333,7 @@ enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
                           error, reserve - 16);
     }
 
+    t->reservations = t->count;
     struct node stack[32];
     unsigned depth = 0;
     bool root = false, chosen = false, pool = false;
@@ -295,7 +351,7 @@ enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
             if (n == end - pos || (depth ? !n : (root || n)))
                 return reject(t, FDT_INVALID, "node.name", at);
             struct node *node = &stack[depth];
-            *node = (struct node){.role = ROOT};
+            *node = (struct node){.role = ROOT, .status = DT_DEFAULT};
             if (depth) {
                 struct node *parent = node - 1;
                 parent->children = true;
@@ -316,17 +372,16 @@ enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
             root = true;
             depth++;
             pos += n + 1;
-            while (pos % 4)
-                if (p[pos++])
-                    return reject(t, FDT_INVALID, "node.padding", pos - 1);
         } else if (token == 2) { // FDT_END_NODE
             if (!depth)
                 return reject(t, FDT_INVALID, "node.unmatched-end", at);
             depth--;
             const struct node *node = &stack[depth];
-            const char *error = finish(t, node, depth ? node - 1 : NULL);
+            size_t bad_tuple = 0;
+            const char *error = finish(t, node, depth ? node - 1 : NULL, &bad_tuple);
             if (error)
-                return reject(t, FDT_UNSUPPORTED, error, node->reg ? (size_t)(node->reg - p) : at);
+                return reject(t, FDT_UNSUPPORTED, error,
+                              node->reg ? (size_t)(node->reg - p) + bad_tuple : at);
         } else if (token == 3) { // FDT_PROP
             if (!depth || end - pos < 8)
                 return reject(t, FDT_INVALID, "prop.header", at);
@@ -346,16 +401,45 @@ enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
             if (error)
                 return reject(t, FDT_INVALID, error, at);
             pos += n;
-            while (pos % 4)
-                if (p[pos++])
-                    return reject(t, FDT_INVALID, "prop.padding", pos - 1);
         } else if (token == 9) { // FDT_END
             if (!root || depth || pos != end)
                 return reject(t, FDT_INVALID, "token.end", at);
+            if (t->padding.nonzero)
+                return FDT_NONCONFORMING;
+            t->canonical = canonical;
             return FDT_OK;
         } else if (token != 4) { // FDT_NOP
             return reject(t, FDT_INVALID, "token.unknown", at);
         }
+
+        // DTSpec 5.4.1 requires zeros. Only a bounded name including its NUL
+        // or a bounded property value can leave pos unaligned. The structure
+        // ends on a word boundary, so these 0..3 bytes cannot cross end.
+        if (token == 1 || token == 3) {
+            for (; pos % 4; pos++) {
+                if (!p[pos])
+                    continue;
+                const char *code = token == 1 ? "node.padding" : "prop.padding";
+                if (profile != DIAGNOSTIC)
+                    return reject(t, FDT_INVALID, code, pos);
+                if (!t->padding.nonzero) {
+                    t->padding.first = code;
+                    t->padding.offset = pos;
+                    t->padding.depth = t->depth;
+                }
+                t->padding.nonzero++;
+            }
+        }
     }
     return reject(t, FDT_INVALID, "token.missing-end", end - 4);
+}
+
+enum fdt_status parse_fdt(const uint8_t *p, size_t available, struct tree *t)
+{
+    return walk(p, available, t, STRICT);
+}
+
+enum fdt_status diagnose_fdt(const uint8_t *p, size_t available, struct tree *t)
+{
+    return walk(p, available, t, DIAGNOSTIC);
 }

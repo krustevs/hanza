@@ -5,7 +5,7 @@
 // The system table and service interfaces are the EFI trust boundary.
 // Validate the array, then the header, then the entire blob before parsing.
 static enum fdt_status inspect_tree(const struct loader_state *p, const struct efi_memory_map *map,
-                                    struct audit *a)
+                                    struct audit *a, bool diagnostic)
 {
     const EFI_GUID guid = FDT_GUID;
     EFI_SYSTEM_TABLE *system = p->system;
@@ -51,6 +51,8 @@ static enum fdt_status inspect_tree(const struct loader_state *p, const struct e
     a->dt_access = smoke_access(map, p->el, a->dtb, total, 8, false);
     if (a->dt_access)
         return FDT_UNREADABLE;
+    if (diagnostic)
+        return diagnose_fdt(a->dtb, total, &a->tree);
     return parse_fdt(a->dtb, total, &a->tree);
 }
 
@@ -84,7 +86,8 @@ static const char *inspect_gop(const struct loader_state *p, const struct efi_me
     return NULL;
 }
 
-static bool inspect(const struct loader_state *p, struct audit *a, const struct efi_memory_map *map)
+static bool inspect(const struct loader_state *p, struct audit *a, const struct efi_memory_map *map,
+                    bool diagnostic)
 {
     a->gop_read = a->header_read = false;
     a->mode = a->layout = a->reserved = a->loader = a->mappings = SKIPPED;
@@ -95,7 +98,7 @@ static bool inspect(const struct loader_state *p, struct audit *a, const struct 
     a->dt_stage = a->mode_reason = a->mapping_reason = a->map_ok ? "CPU/EL" : "map";
     if (!a->map_ok || !a->cpu.ok || a->cpu.el != p->el)
         return false;
-    a->fdt = inspect_tree(p, map, a);
+    a->fdt = inspect_tree(p, map, a, diagnostic);
     a->mode_reason = inspect_gop(p, map, a);
     a->mode = a->mode_reason ? FAILED : PASSED;
     // Coverage is arithmetic on a snapshot, independent of renderer support.
@@ -122,6 +125,11 @@ static bool inspect(const struct loader_state *p, struct audit *a, const struct 
     a->mapping_reason = a->loader == PASSED ? "EFI-coverage" : "loader-map";
     if (a->loader != PASSED || a->reserved != PASSED)
         return false;
+    // A diagnostic-only tree never warrants a video translation probe.
+    if (diagnostic && a->layout != PASSED) {
+        a->mapping_reason = "virtual-profile";
+        return false;
+    }
     a->mapping_reason = smoke_mapping_error(info, p->el);
     a->mappings = a->mapping_reason ? FAILED : PASSED;
     return a->layout == PASSED && a->mappings == PASSED;
@@ -133,7 +141,7 @@ bool apple_final(const struct loader_state *p, const struct efi_memory_map *map)
 {
     struct audit a;
     a.map_ok = true;
-    return inspect(p, &a, map);
+    return inspect(p, &a, map, false);
 }
 
 static EFI_STATUS snapshot(EFI_BOOT_SERVICES *boot, struct efi_memory_map *map)
@@ -200,7 +208,7 @@ EFI_STATUS apple_prepare(EFI_HANDLE image, EFI_SYSTEM_TABLE *system, struct load
     struct efi_memory_map map = {0};
     struct audit a;
     a.map_ok = !snapshot(boot, &map) && check_map(p, &map);
-    bool pass = inspect(p, &a, &map);
+    bool pass = inspect(p, &a, &map, diagnostic);
     EFI_STATUS status = apple_report(p, &a, &map, diagnostic, pass);
     if (map.data && boot->FreePool((void *)map.data))
         return EFI_LOAD_ERROR;
